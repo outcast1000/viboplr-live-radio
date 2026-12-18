@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "name": "viboplr-live-radio-tests",
+  "description": "Test harness for the Live Radio plugin (not published; the plugin itself is just index.js + manifest.json).",
+  "scripts": {
+    "test": "node --test"
+  }
+}

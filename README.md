@@ -1,0 +1,42 @@
+# Live Radio — internet radio for Vibo
+
+- **Discover**: search the [Radio Browser](https://www.radio-browser.info)
+  community directory by name, genre and country.
+- **My stations**: your favorites, what you played recently, and stations you
+  add by their address (a stream, or a `.pls` / `.m3u` file).
+- **Songs heard**: the songs your stations played, when the station says what it
+  is playing. Play one and Vibo looks for it in your library, then in your
+  streaming plugins.
+- Favorites also show on **Home**, and stations can be searched from
+  Cmd/Ctrl+K.
+
+Requires Vibo **1.0.128** or newer (live stations in the queue:
+`PluginTrack.is_live` and `api.playback.onStreamTitle`).
+
+## What leaves your computer
+
+Searches go to Radio Browser. Playing a station from its directory is reported
+there as one play, without any account or identifier; that is what its ranking
+is made of. The station itself is played straight from its own server. The list
+of songs heard stays on this computer.
+
+## Permissions
+
+| Permission | Why |
+|---|---|
+| `network:*.api.radio-browser.info` | Search stations and count a play |
+| `playback:control` | Play the station you picked |
+| `playback:read` | Keep the list of songs heard |
+| `network:*` (asked only when needed) | Read a `.pls` / `.m3u` file you add |
+
+## Development
+
+`index.js` (ES5, evaluated by the host with `new Function`) plus
+`manifest.json`. Point Vibo's dev plugin folder (Settings → Debug, with Debug
+mode on) at this folder and press **Reload** on the view.
+
+```bash
+npm test
+```
+
+See [RELEASING.md](RELEASING.md) for cutting a release.
