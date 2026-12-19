@@ -32,10 +32,10 @@
       }
     ],
     "homeShelves": [
-      { "id": "favorites", "title": "Your radio stations", "displayKind": "playlist-cards", "limit": 20 }
+      { "id": "favorites", "title": "Live radio", "displayKind": "playlist-cards", "limit": 20 }
     ],
     "searchProviders": [
-      { "id": "stations", "name": "Radio stations" }
+      { "id": "stations", "name": "Live radio" }
     ]
   }
 }
