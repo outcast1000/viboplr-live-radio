@@ -52,6 +52,14 @@ test("a directory row becomes a station; unplayable ones and copies are dropped"
   assert.equal(P._describe(got[0]), "Greece · jazz, funk · MP3 128 kbps");
 });
 
+test("today's plays end the subtitle, shortened; none or zero says nothing", () => {
+  const P = loadPlugin();
+  assert.equal(P._describe(P._toStation(row(1, { clickcount: 2140 }))), "Greece · jazz, funk · MP3 128 kbps · 2.1k plays today");
+  assert.equal(P._describe(P._toStation(row(1, { clickcount: 0 }))), "Greece · jazz, funk · MP3 128 kbps");
+  assert.deepEqual([1, 940, 1000, 9999, 12345, 1250000].map(P._formatPlays),
+    ["1 play today", "940 plays today", "1k plays today", "9.9k plays today", "12k plays today", "1.2M plays today"]);
+});
+
 test("playlist files are read for their first address; .m3u8 is a stream", () => {
   const P = loadPlugin();
   assert.equal(P._isPlaylistUrl("https://a/b.pls?x=1"), true);

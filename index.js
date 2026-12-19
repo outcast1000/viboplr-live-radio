@@ -64,8 +64,29 @@ function toStation(row) {
     country: trim(row.country) || null,
     tags: trim(row.tags).split(",").map(trim).filter(Boolean).slice(0, 3),
     codec: codec && codec.toUpperCase() !== "UNKNOWN" ? codec : null,
-    bitrate: row.bitrate > 0 ? row.bitrate : null
+    bitrate: row.bitrate > 0 ? row.bitrate : null,
+    // Plays started through Radio Browser in the last 24 hours — its own
+    // count, not listeners. Only a fresh directory row carries it: `kept`
+    // drops it before a station is saved, where it would go stale.
+    playsToday: row.clickcount > 0 ? row.clickcount : null
   };
+}
+
+/** The station as saved in favorites / recents: without today's count. */
+function kept(station) {
+  var copy = {};
+  Object.keys(station).forEach(function (k) { if (k !== "playsToday") copy[k] = station[k]; });
+  return copy;
+}
+
+/** "1 play today", "940 plays today", "2.1k plays today", "12k plays today". */
+function formatPlays(n) {
+  if (!(n > 0)) return null;
+  var short = n < 1000 ? String(n)
+    : n < 10000 ? (Math.floor(n / 100) / 10) + "k"
+    : n < 1000000 ? Math.floor(n / 1000) + "k"
+    : (Math.floor(n / 100000) / 10) + "M";
+  return short + (n === 1 ? " play today" : " plays today");
 }
 
 /** One row per stream address: the directory holds many copies of a station. */
@@ -85,7 +106,7 @@ function toStations(rows) {
 
 function describe(station) {
   var quality = [station.codec, station.bitrate ? station.bitrate + " kbps" : null].filter(Boolean).join(" ");
-  var parts = [station.country, (station.tags || []).join(", "), quality].filter(Boolean);
+  var parts = [station.country, (station.tags || []).join(", "), quality, formatPlays(station.playsToday)].filter(Boolean);
   return parts.length ? parts.join(" · ") : "Your station";
 }
 
@@ -274,7 +295,7 @@ function findStation(id) {
 
 function play(station) {
   api.playback.playTracks([toTrack(station)], 0, { name: station.name, coverUrl: station.image, source: "live-radio" });
-  recents = [station].concat(recents.filter(function (s) { return !sameStation(station)(s); })).slice(0, MAX_RECENT);
+  recents = [kept(station)].concat(recents.filter(function (s) { return !sameStation(station)(s); })).slice(0, MAX_RECENT);
   save("recents", recents);
   render();
   // Radio Browser asks players to report a play: it is what its ranking is.
@@ -287,7 +308,7 @@ function play(station) {
 
 function setFavorite(station, on) {
   favorites = favorites.filter(function (s) { return !sameStation(station)(s); });
-  if (on) favorites = favorites.concat([station]);
+  if (on) favorites = favorites.concat([kept(station)]);
   save("favorites", favorites);
   render();
 }
@@ -589,6 +610,7 @@ return {
   _toStation: toStation,
   _toStations: toStations,
   _describe: describe,
+  _formatPlays: formatPlays,
   _searchPath: searchPath,
   _isPlaylistUrl: isPlaylistUrl,
   _firstStreamUrl: firstStreamUrl,
