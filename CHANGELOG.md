@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+
+- A station played from Vibo Mobile's Home or Search is in Recently played, and counts as a play at Radio Browser.
+- Songs heard while Vibo Mobile was in the background are listed at the time they played.
+
 ## 0.1.2
 
 - Station subtitles say how many people started the station through Radio Browser today ("2.1k listeners today").

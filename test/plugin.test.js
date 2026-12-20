@@ -261,6 +261,33 @@ test("Cmd+K answers with live tracks, and an error is an answer", async () => {
   assert.equal((await bad.query("jazz", 5)).status, "error");
 });
 
+test("a station from a search outside the view plays by its address, and is a recent one", async () => {
+  const h = await start({ respond: (url) => (url.includes("/search") ? [row(1)] : []) });
+  const { tracks } = await h.query("station", 5);
+  await h.act("play-station", { url: tracks[0].path, name: tracks[0].title });
+  assert.equal(h.calls[0].tracks[0].path, "https://s.example/1");
+  assert.ok(h.urls.some((u) => u.includes("/json/url/uuid-1")), "the play is counted");
+  assert.deepEqual(h.kv.get("recents").map((s) => s.id), ["uuid-1"]);
+  // Unknown here (the plugin restarted): it still plays, by what the host knows.
+  await h.act("play-station", { url: "https://other.example/live", name: "Other" });
+  assert.equal(h.calls[1].tracks[0].title, "Other");
+  assert.equal(h.kv.get("recents").length, 2);
+  await h.act("play-station", { url: "file:///x" });
+  assert.equal(h.calls.length, 2);
+});
+
+test("songs handed over late keep the time they were heard, and never share one", async () => {
+  const h = await start();
+  const say = (title, at) => h.title({ station: { title: "FM" }, text: title, song: { title, artistName: "A" }, at });
+  say("One", 1000);
+  say("Two", 5000);
+  say("Three", 5000);
+  say("Four", Date.now() + 1e9);
+  const got = h.kv.get("heard");
+  assert.deepEqual(got.slice(1).map((s) => [s.title, s.at]), [["Three", 5001], ["Two", 5000], ["One", 1000]]);
+  assert.ok(got[0].at <= Date.now(), "a time still to come is not believed");
+});
+
 test("manifest: permission reasons name declared permissions", () => {
   const m = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"));
   const declared = [...m.permissions, ...m.optionalPermissions];
