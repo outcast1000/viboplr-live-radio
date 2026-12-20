@@ -13,7 +13,7 @@ var DEFAULT_SERVER = "de1.api.radio-browser.info";
 var SERVER_LIST_URL = "https://all.api.radio-browser.info/json/servers";
 // Radio Browser asks every client for "AppName/version". scripts/bump.sh keeps
 // VERSION in step with manifest.json, and a test checks it.
-var VERSION = "0.1.3";
+var VERSION = "0.2.0";
 var USER_AGENT = "Vibo-LiveRadio/" + VERSION;
 var TIMEOUT_MS = 12000;
 var PAGE = 60;
@@ -28,6 +28,23 @@ var BYUUID_CHUNK = 100;
 // "More like this" starts from two of a station's tags and falls back to one
 // when two find fewer stations than this.
 var SIMILAR_MIN = 10;
+// Home's suggestions: this many of your tags, this many stations under each,
+// and this many popular ones. A tag counts only when the directory has at
+// least SUGGEST_MIN_STATIONS working stations under it.
+var SUGGEST_TAGS = 4;
+var SUGGEST_PER_TAG = 5;
+var SUGGEST_POPULAR = 8;
+var SUGGEST_MIN_STATIONS = 10;
+var DIRECTORY_TAGS = 3000;
+// Tags that say nothing about what a station plays.
+var VAGUE_TAGS = [
+  "music", "radio", "fm", "am", "online", "internet", "web", "live", "seen live", "favorites",
+  "favourites", "favorite", "favourite", "love", "awesome", "all", "various", "various artists",
+  "unknown", "other", "misc", "hits", "top", "top 40", "mix", "variety", "station", "stations"
+];
+// The host draws a `dialog` node from this version on; before it (and on Vibo
+// Mobile, which counts its own versions) the same fields sit in the view.
+var DIALOG_SINCE = "1.0.128-beta.5";
 
 // Radio Browser's most used tags are a mix of genres, countries and regions
 // ("south-america", "usa"), so the genre list is chosen by hand.
@@ -244,6 +261,103 @@ function formatWhen(at, now) {
   return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + time;
 }
 
+/** -1, 0 or 1. "1.0.128-beta.5" < "1.0.128"; a missing part is 0. */
+function compareVersions(a, b) {
+  var parse = function (v) {
+    var m = /^(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?/.exec(trim(v)) || [null, "0", null];
+    return { nums: m[1].split(".").map(Number), pre: m[2] ? m[2].split(".") : null };
+  };
+  var x = parse(a), y = parse(b);
+  for (var i = 0; i < Math.max(x.nums.length, y.nums.length); i++) {
+    var d = (x.nums[i] || 0) - (y.nums[i] || 0);
+    if (d) return d < 0 ? -1 : 1;
+  }
+  if (!x.pre || !y.pre) return x.pre ? -1 : y.pre ? 1 : 0;
+  for (var j = 0; j < Math.max(x.pre.length, y.pre.length); j++) {
+    var p = x.pre[j], q = y.pre[j];
+    if (p === undefined) return -1;
+    if (q === undefined) return 1;
+    var pn = /^\d+$/.test(p), qn = /^\d+$/.test(q);
+    if (pn && qn && Number(p) !== Number(q)) return Number(p) < Number(q) ? -1 : 1;
+    if (pn !== qn) return pn ? -1 : 1;
+    if (!pn && p !== q) return p < q ? -1 : 1;
+  }
+  return 0;
+}
+
+/** A tag as the directory and a library can both spell it: "Hip-Hop",
+ *  "hip_hop" and "hip hop" are one tag, and so are "Drum & Bass" and
+ *  "drum and bass". */
+function tagKey(name) {
+  return trim(name).toLowerCase().replace(/&/g, " and ").replace(/[-_/]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/** The directory's tags by `tagKey`, each the most used spelling with its
+ *  station count. Vague tags and rarely used ones are left out. */
+function directoryTagIndex(rows) {
+  var index = {};
+  (Array.isArray(rows) ? rows : []).forEach(function (r) {
+    var name = trim(r && r.name);
+    var count = r && r.stationcount > 0 ? r.stationcount : 0;
+    var key = tagKey(name);
+    if (!key || count < SUGGEST_MIN_STATIONS || VAGUE_TAGS.indexOf(key) >= 0) return;
+    if (!index[key] || index[key].stations < count) index[key] = { name: name, stations: count };
+  });
+  return index;
+}
+
+/** What you like, as directory tags, strongest first: `{ tag, label, why }`.
+ *
+ *  - library tags weigh by their share of your tagged tracks (the most used
+ *    one counts 1), and a tag you liked counts 1 more;
+ *  - your favorite stations' tags weigh by the share of favorites carrying
+ *    them, recently played ones half that.
+ *
+ *  A tag you disliked is never suggested. `why` says where the tag came from. */
+function tasteTags(input, index, max) {
+  var scores = {};
+  var add = function (name, score, source, extra) {
+    var key = tagKey(name);
+    var hit = index[key];
+    if (!hit || !(score > 0)) return;
+    var s = scores[key] || (scores[key] = { key: key, tag: hit.name, score: 0, library: 0, stations: 0 });
+    s.score += score;
+    if (source === "library") s.library = Math.max(s.library, extra || 0);
+    else s.stations += 1;
+  };
+  var disliked = {};
+  var lib = Array.isArray(input.libraryTags) ? input.libraryTags : [];
+  lib.forEach(function (t) { if (t && t.liked === -1) disliked[tagKey(t.name)] = true; });
+  // Measured against the most used tag that could be suggested: a vague
+  // "music" on every track would otherwise make every real genre look small.
+  var top = lib.reduce(function (m, t) {
+    return t && t.track_count > m && index[tagKey(t.name)] && !disliked[tagKey(t.name)] ? t.track_count : m;
+  }, 0);
+  lib.forEach(function (t) {
+    if (!t || disliked[tagKey(t.name)]) return;
+    add(t.name, (top ? (t.track_count || 0) / top : 0) + (t.liked === 1 ? 1 : 0), "library", t.track_count || 0);
+  });
+  var stationsWeight = function (list, weight) {
+    if (!list || !list.length) return;
+    list.forEach(function (st) {
+      (st.tags || []).forEach(function (t) {
+        if (!disliked[tagKey(t)]) add(t, weight / list.length, "stations");
+      });
+    });
+  };
+  stationsWeight(input.favorites, 1);
+  stationsWeight(input.recents, 0.5);
+  return Object.keys(scores).map(function (k) { return scores[k]; })
+    .sort(function (a, b) { return b.score - a.score || (a.key < b.key ? -1 : 1); })
+    .slice(0, max)
+    .map(function (s) {
+      var why = s.library
+        ? s.library + (s.library === 1 ? " track" : " tracks") + " in your library"
+        : "Like stations you play";
+      return { tag: s.tag, label: s.tag.charAt(0).toUpperCase() + s.tag.slice(1), why: why };
+    });
+}
+
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
@@ -265,7 +379,17 @@ var filters = { query: "", country: "", genre: "", order: "clickcount", similar:
 var refreshedAt = 0;
 // `seq` outdates answers to a search the user has already changed.
 var results = { stations: [], offset: 0, more: false, loading: false, error: null, started: false, seq: 0 };
-var form = { name: "", url: "", busy: false };
+var form = { open: false, name: "", url: "", busy: false, error: null };
+// Home's suggestions. `groups` are `{ tag, label, why, stations }`; the
+// stations are kept whole and favorites are left out when drawn, so starring
+// one moves it up into Favorites without asking the directory again.
+var suggest = { at: 0, loading: false, error: null, groups: [], popular: [], popularLabel: "", seq: 0 };
+var tagIndex = null;
+// What Vibo's Home shelf shows while there are no favorites: the last
+// suggestions, saved, so the shelf has an answer at once after a restart.
+var shelfPicks = [];
+// The shelf's fetch should answer within the host's 5s budget.
+var SHELF_WAIT_MS = 4000;
 var confirmClear = false;
 
 function save(key, value) {
@@ -354,6 +478,96 @@ async function loadCountries() {
   }
 }
 
+/** The tags of your library, or none when this host or device can't say. */
+async function libraryTags() {
+  if (!api.library || typeof api.library.getTags !== "function") return [];
+  try {
+    var rows = await api.library.getTags();
+    return Array.isArray(rows) ? rows : [];
+  } catch (e) {
+    console.error("Couldn't read your library's tags:", e);
+    return [];
+  }
+}
+
+async function directoryTags() {
+  if (tagIndex) return tagIndex;
+  var rows = await directory("/json/tags?order=stationcount&reverse=true&hidebroken=true&limit=" + DIRECTORY_TAGS);
+  tagIndex = directoryTagIndex(rows);
+  return tagIndex;
+}
+
+function countryLabel(code) {
+  var hit = countries.filter(function (c) { return c.value === code; })[0];
+  return hit ? hit.label : code;
+}
+
+/** Home's "For you" and "Popular": stations under the tags you play most, and
+ *  the directory's most played today (in your country, when Discover has
+ *  one). At most once per REFRESH_MS, like the directory's own cache. */
+var pendingSuggestions = null;
+
+/** Starts loading suggestions, or hands back the load already running. */
+function loadSuggestions(force) {
+  if (pendingSuggestions) return pendingSuggestions;
+  if (!force && suggest.at && Date.now() - suggest.at < REFRESH_MS) return Promise.resolve();
+  pendingSuggestions = fetchSuggestions().then(function () { pendingSuggestions = null; }, function (e) {
+    pendingSuggestions = null;
+    console.error("Couldn't load suggested stations:", e);
+  });
+  return pendingSuggestions;
+}
+
+async function fetchSuggestions() {
+  var now = Date.now();
+  var seq = ++suggest.seq;
+  suggest.loading = true;
+  suggest.error = null;
+  render();
+  var country = filters.country;
+  if (country) await loadCountries();
+  var popularPath = "/json/stations/search?limit=" + (SUGGEST_POPULAR * 3) + "&hidebroken=true&order=clickcount&reverse=true"
+    + (country ? "&countrycode=" + encodeURIComponent(country) : "");
+  try {
+    // Asked alongside the tags; settled into a value so a failure waits here
+    // instead of surfacing as an unhandled rejection.
+    var popularRows = directory(popularPath).then(function (rows) { return { rows: rows }; }, function (e) { return { error: e }; });
+    var tags = [];
+    try {
+      tags = tasteTags({ libraryTags: await libraryTags(), favorites: favorites, recents: recents }, await directoryTags(), SUGGEST_TAGS);
+    } catch (e) {
+      console.error("Couldn't work out stations for you:", e);
+    }
+    var groups = await Promise.all(tags.map(function (t) {
+      return directory("/json/stations/search?limit=" + (SUGGEST_PER_TAG * 4) + "&hidebroken=true&order=clickcount&reverse=true&tagExact=true&tag="
+        + encodeURIComponent(t.tag))
+        .then(function (rows) { return withFields(t, { stations: toStations(rows) }); })
+        .catch(function (e) {
+          console.error("Couldn't load " + t.tag + " stations:", e);
+          return withFields(t, { stations: [] });
+        });
+    }));
+    var popularAnswer = await popularRows;
+    var found = groups.filter(function (g) { return g.stations.length; });
+    if (popularAnswer.error && !found.length) throw popularAnswer.error;
+    if (popularAnswer.error) console.error("Couldn't load popular stations:", popularAnswer.error);
+    var popular = popularAnswer.error ? [] : toStations(popularAnswer.rows);
+    if (seq !== suggest.seq || !api) return;
+    suggest.groups = found;
+    suggest.popular = popular;
+    suggest.popularLabel = country ? "Popular in " + countryLabel(country) : "Popular today";
+    suggest.at = now;
+    shelfPicks = pickSuggestions(MAX_SHELF);
+    save("suggested", shelfPicks.map(kept));
+  } catch (e) {
+    if (seq !== suggest.seq) return;
+    console.error("Couldn't load suggested stations:", e);
+    suggest.error = "Couldn't reach the station directory for suggestions.";
+  }
+  suggest.loading = false;
+  render();
+}
+
 // ---------------------------------------------------------------------------
 // Stations
 // ---------------------------------------------------------------------------
@@ -366,8 +580,12 @@ function isFavorite(station) {
   return favorites.some(sameStation(station));
 }
 
+function suggested() {
+  return suggest.groups.reduce(function (all, g) { return all.concat(g.stations); }, []).concat(suggest.popular);
+}
+
 function findStation(id) {
-  return favorites.concat(recents, results.stations).filter(function (s) { return s.id === id; })[0] || null;
+  return favorites.concat(recents, results.stations, suggested(), shelfPicks).filter(function (s) { return s.id === id; })[0] || null;
 }
 
 /** The station the host's own list asks to play: `url`, and `name` / `image` in
@@ -375,7 +593,7 @@ function findStation(id) {
 function stationByUrl(data) {
   var url = trim(data && data.url);
   if (!isHttp(url)) return null;
-  return favorites.concat(recents, results.stations, offered).filter(function (s) { return s.url === url; })[0] || {
+  return favorites.concat(recents, results.stations, suggested(), shelfPicks, offered).filter(function (s) { return s.url === url; })[0] || {
     id: url, uuid: null, name: trim(data.name) || url, url: url, image: isHttp(trim(data.image)) ? trim(data.image) : null,
     country: null, tags: [], codec: null, bitrate: null
   };
@@ -471,10 +689,12 @@ async function addOwn() {
   var url = trim(form.url);
   if (form.busy) return;
   if (!isHttp(url)) {
-    api.ui.showNotification("Enter the station's stream address, starting with http:// or https://");
+    form.error = "Enter the station's stream address, starting with http:// or https://";
+    render();
     return;
   }
   form.busy = true;
+  form.error = null;
   render();
   try {
     var stream = url;
@@ -496,12 +716,12 @@ async function addOwn() {
       station = withFields(listed, { url: stream });
       if (name) station = withFields(station, { name: name, ownName: true });
     }
-    form = { name: "", url: "", busy: false };
+    form = { open: false, name: "", url: "", busy: false, error: null };
     setFavorite(station, true);
   } catch (e) {
     console.error("Couldn't add the station:", e);
     form.busy = false;
-    api.ui.showNotification("Couldn't read a stream address from that playlist file. Try the station's direct stream address.");
+    form.error = "Couldn't read a stream address from that playlist file. Try the station's direct stream address.";
     render();
   }
 }
@@ -545,25 +765,91 @@ function column(children) {
   return { type: "layout", direction: "vertical", children: children };
 }
 
-function stationsTab() {
-  var out = [];
-  if (favorites.length) {
-    out.push({ type: "section", title: "Favorites", children: [stationList(favorites)] });
-  } else {
-    out.push({ type: "text", content: "<p>No favorites yet. Find stations in <b>Discover</b> and star the ones you like.</p>" });
-    out.push({ type: "button", label: "Discover stations", action: "open-discover", variant: "accent" });
+var MAX_SHELF = 20;
+
+/** Suggestions in Home's order (For you, then Popular), without your own
+ *  stations or repeats. */
+function pickSuggestions(max) {
+  var shown = favorites.concat(recents);
+  var picked = [];
+  var take = function (list, per) {
+    var n = 0;
+    list.forEach(function (s) {
+      if (picked.length < max && n < per && !shown.some(sameStation(s))) { picked.push(s); shown.push(s); n++; }
+    });
+  };
+  suggest.groups.forEach(function (g) { take(g.stations, SUGGEST_PER_TAG); });
+  take(suggest.popular, SUGGEST_POPULAR);
+  return picked;
+}
+
+function hostDrawsDialogs() {
+  return !!api && compareVersions(api.appVersion, DIALOG_SINCE) >= 0;
+}
+
+/** "Add a station": a dialog where the host draws one, else the same fields
+ *  in a section of their own. */
+function addStationForm() {
+  var fields = [
+    { type: "text", content: "<p>A stream address, or a <code>.pls</code> / <code>.m3u</code> playlist file. Stations the directory lists get their name and logo from it.</p>" },
+    { type: "text-input", placeholder: "Stream address (https://…)", action: "form-url", value: form.url },
+    { type: "text-input", placeholder: "Name (optional)", action: "form-name", value: form.name }
+  ];
+  if (form.error) fields.push({ type: "toolbar", buttons: [], status: form.error, statusVariant: "error" });
+  var add = { label: form.busy ? "Adding…" : "Add to favorites", action: "add-own", variant: "accent", disabled: form.busy };
+  if (hostDrawsDialogs()) {
+    return { type: "dialog", title: "Add a station", children: fields, buttons: [add], cancelAction: "close-add" };
   }
+  return {
+    type: "section",
+    title: "Add a station",
+    children: fields.concat([{ type: "toolbar", buttons: [add, { label: "Cancel", action: "close-add" }] }])
+  };
+}
+
+function homeTab() {
+  var out = [];
+  var addButton = { label: "Add a station\u2026", action: "open-add" };
+  if (favorites.length) {
+    out.push({ type: "section", title: "Favorites", children: [stationList(favorites), { type: "toolbar", buttons: [addButton] }] });
+  } else {
+    out.push({
+      type: "section",
+      title: "Favorites",
+      children: [
+        { type: "text", content: "<p>Star a station to keep it here and on Vibo's Home.</p>" },
+        { type: "toolbar", buttons: [{ label: "Discover stations", action: "open-discover", variant: "accent" }, addButton] }
+      ]
+    });
+  }
+  if (form.open) out.push(addStationForm());
   var others = recents.filter(function (s) { return !isFavorite(s); });
   if (others.length) out.push({ type: "section", title: "Recently played", children: [stationList(others)] });
-  out.push({
-    type: "section",
-    title: "Add a station by its address",
-    children: [
-      { type: "text-input", placeholder: "Stream address (https://…)", action: "form-url", value: form.url },
-      { type: "text-input", placeholder: "Name (optional)", action: "form-name", value: form.name },
-      { type: "button", label: form.busy ? "Adding…" : "Add to favorites", action: "add-own", variant: "secondary", disabled: form.busy }
-    ]
+
+  // Suggestions leave out your own stations, and a station only once.
+  var shown = favorites.concat(others);
+  var fresh = function (list, max) {
+    var picked = [];
+    list.forEach(function (s) {
+      if (picked.length < max && !shown.some(sameStation(s))) { picked.push(s); shown.push(s); }
+    });
+    return picked;
+  };
+  var forYou = [];
+  suggest.groups.forEach(function (g) {
+    var stations = fresh(g.stations, SUGGEST_PER_TAG);
+    if (!stations.length) return;
+    forYou.push({ type: "toolbar", title: g.label, status: g.why, buttons: [{ label: "More", action: "open-genre", data: { tag: g.tag } }] });
+    forYou.push(stationList(stations));
   });
+  if (forYou.length) out.push({ type: "section", title: "For you", children: forYou });
+  var popular = fresh(suggest.popular, SUGGEST_POPULAR);
+  if (popular.length) out.push({ type: "section", title: suggest.popularLabel || "Popular today", children: [stationList(popular)] });
+  if (suggest.loading && !forYou.length && !popular.length) {
+    out.push({ type: "loading", message: "Finding stations for you\u2026" });
+  } else if (suggest.error && !forYou.length && !popular.length) {
+    out.push({ type: "toolbar", buttons: [{ label: "Try again", action: "retry-suggestions" }], status: suggest.error, statusVariant: "error" });
+  }
   return out;
 }
 
@@ -575,7 +861,8 @@ function discoverTab() {
       type: "layout",
       direction: "horizontal",
       children: [
-        { type: "select", label: "Genre", action: "set-genre", value: filters.genre, options: [{ value: "", label: "Any genre" }].concat(GENRES.map(option)) },
+        { type: "select", label: "Genre", action: "set-genre", value: filters.genre, options: [{ value: "", label: "Any genre" }]
+          .concat((filters.genre && GENRES.indexOf(filters.genre) < 0 ? [filters.genre] : []).concat(GENRES).map(option)) },
         { type: "select", label: "Country", action: "set-country", value: filters.country, options: [{ value: "", label: "Any country" }].concat(countries) },
         { type: "select", label: "Sort by", action: "set-order", value: filters.order, options: ORDERS }
       ]
@@ -634,12 +921,12 @@ function heardTab() {
 
 function render() {
   if (!api) return;
-  var body = tab === "discover" ? discoverTab() : tab === "heard" ? heardTab() : stationsTab();
+  var body = tab === "discover" ? discoverTab() : tab === "heard" ? heardTab() : homeTab();
   api.ui.setViewData(VIEW, column([
     {
       type: "tabs",
       tabs: [
-        { id: "stations", label: "My stations", count: favorites.length },
+        { id: "stations", label: "Home" },
         { id: "discover", label: "Discover" },
         { id: "heard", label: "Songs heard", count: heard.length }
       ],
@@ -658,6 +945,7 @@ function openTab(next) {
     loadCountries();
   } else if (tab === "stations") {
     refreshSaved();
+    loadSuggestions(false);
   }
 }
 
@@ -695,11 +983,30 @@ function registerActions() {
   var on = function (id, fn) { api.ui.onAction(id, fn); };
   on("set-tab", function (d) { openTab(d && (d.tabId || d.tab || d.id)); });
   on("open-discover", function () { openTab("discover"); });
+  on("open-genre", function (d) {
+    var tag = trim(d && (d.tag || (d.data && d.data.tag)));
+    if (!tag) return;
+    filters.genre = tag;
+    filters.query = "";
+    filters.similar = null;
+    tab = "discover";
+    confirmClear = false;
+    search(false);
+    loadCountries();
+  });
+  on("retry-suggestions", function () { loadSuggestions(true); });
+  on("open-add", function () { form.open = true; form.error = null; render(); });
+  on("close-add", function () { if (!form.busy) { form = { open: false, name: "", url: "", busy: false, error: null }; render(); } });
   on("search", function (d) { filters.query = trim(d && d.query); filters.similar = null; search(false); });
   on("set-genre", function (d) { filters.genre = trim(d && d.value); filters.similar = null; search(false); });
   on("clear-similar", function () { filters.similar = null; search(false); });
   on("similar", withStation(showSimilar));
-  on("set-country", function (d) { filters.country = trim(d && d.value); save("country", filters.country); search(false); });
+  on("set-country", function (d) {
+    filters.country = trim(d && d.value);
+    save("country", filters.country);
+    suggest.at = 0; // "Popular in …" follows the country
+    search(false);
+  });
   on("set-order", function (d) { filters.order = trim(d && d.value) || "clickcount"; search(false); });
   on("retry", function () { search(results.stations.length > 0); loadCountries(); });
   on("more", function () { if (!results.loading) search(true); });
@@ -744,14 +1051,24 @@ async function activate(hostApi) {
   recents = await load("recents", []);
   heard = await load("heard", []);
   filters.country = await load("country", "");
+  shelfPicks = await load("suggested", []);
 
   if (typeof api.playback.onStreamTitle === "function") unsubs.push(api.playback.onStreamTitle(onStreamTitle));
 
   unsubs.push(api.home.onFetchShelf("favorites", async function (limit) {
-    if (!favorites.length) return { status: "empty" };
+    var list = favorites;
+    if (!list.length) {
+      // No favorites yet: suggestions, so the shelf is a way in.
+      if (!shelfPicks.length) {
+        var waited = loadSuggestions(false);
+        await Promise.race([waited, new Promise(function (r) { setTimeout(r, SHELF_WAIT_MS); })]);
+      }
+      list = shelfPicks;
+    }
+    if (!list.length) return { status: "empty" };
     return {
       status: "ok",
-      items: favorites.slice(0, limit || 20).map(function (s) {
+      items: list.slice(0, limit || 20).map(function (s) {
         return { id: s.id, name: s.name, coverUrl: s.image || undefined, subtitle: describe(s), tracks: [toTrack(s)] };
       })
     };
@@ -778,12 +1095,16 @@ async function activate(hostApi) {
 
   render();
   refreshSaved();
+  loadSuggestions(false);
 }
 
 function deactivate() {
   unsubs.forEach(function (off) { if (typeof off === "function") off(); });
   unsubs = [];
   results.seq++;
+  suggest.seq++;
+  suggest.loading = false;
+  pendingSuggestions = null;
   api = null;
 }
 
@@ -801,5 +1122,9 @@ return {
   _isPlaylistUrl: isPlaylistUrl,
   _firstStreamUrl: firstStreamUrl,
   _addHeard: addHeard,
-  _formatWhen: formatWhen
+  _formatWhen: formatWhen,
+  _compareVersions: compareVersions,
+  _tagKey: tagKey,
+  _directoryTagIndex: directoryTagIndex,
+  _tasteTags: tasteTags
 };

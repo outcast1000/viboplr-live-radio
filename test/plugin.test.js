@@ -10,11 +10,13 @@ const row = (n, extra) => ({
 });
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)); };
 
-async function start({ seed = {}, respond = () => [] } = {}) {
+async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", tags = null } = {}) {
   const P = loadPlugin();
   const kv = new Map(Object.entries(seed));
   const h = { kv, handlers: {}, calls: [], urls: [], notices: [], view: null, shelf: null, query: null, title: null };
   const api = {
+    appVersion,
+    library: tags ? { getTags: async () => tags } : undefined,
     ui: { setViewData: (_id, v) => { h.view = v; }, onAction: (id, fn) => { h.handlers[id] = fn; }, showNotification: (m) => h.notices.push(m) },
     storage: { get: async (k) => kv.get(k) ?? null, set: async (k, v) => { kv.set(k, v); } },
     network: {
@@ -37,6 +39,12 @@ async function start({ seed = {}, respond = () => [] } = {}) {
   h.list = () => find(h.view, "track-row-list");
   h.P = P;
   return h;
+}
+function findAll(node, type, out = []) {
+  if (!node || typeof node !== "object") return out;
+  if (node.type === type) out.push(node);
+  for (const c of node.children || []) findAll(c, type, out);
+  return out;
 }
 function find(node, type) {
   if (!node || typeof node !== "object") return null;
@@ -219,7 +227,7 @@ test("an answer to a search the user already changed is dropped", async () => {
 
 test("favorites persist, show on Home, and can be removed", async () => {
   const h = await start({ respond: (u) => (u.includes("/stations/search") ? [row(1)] : []) });
-  assert.equal((await h.shelf(20)).status, "empty");
+  assert.equal((await h.shelf(20)).items[0].id, "uuid-1", "no favorites: a suggestion");
   await h.act("set-tab", { tabId: "discover" });
   await h.act("favorite", { itemId: "uuid-1" });
   assert.equal(h.kv.get("favorites").length, 1);
@@ -234,10 +242,11 @@ test("a station is added from its playlist file", async () => {
   await h.act("add-own");
   assert.equal(h.kv.get("favorites")[0].url, "https://ice.example/live");
   assert.equal(h.kv.get("favorites")[0].name, "ice.example");
+  await h.act("open-add");
   await h.act("form-url", { value: "not a url" });
   await h.act("add-own");
   assert.equal(h.kv.get("favorites").length, 1);
-  assert.equal(h.notices.length, 1);
+  assert.match(findAll(h.view, "toolbar").find((t) => t.statusVariant === "error").status, /starting with http/, "said inside the form");
 });
 
 test("songs heard: named songs only, no repeats, playable by name", async () => {
@@ -292,4 +301,121 @@ test("manifest: permission reasons name declared permissions", () => {
   const m = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"));
   const declared = [...m.permissions, ...m.optionalPermissions];
   for (const k of Object.keys(m.permissionReasons)) assert.ok(declared.includes(k), k);
+});
+
+test("versions compare like the host's, betas before their release", () => {
+  const P = loadPlugin();
+  const c = P._compareVersions;
+  assert.equal(c("1.0.128-beta.5", "1.0.128-beta.5"), 0);
+  assert.equal(c("1.0.128-beta.4", "1.0.128-beta.5"), -1);
+  assert.equal(c("1.0.128-beta.10", "1.0.128-beta.5"), 1);
+  assert.equal(c("1.0.128", "1.0.128-beta.5"), 1);
+  assert.equal(c("1.0.129-beta.1", "1.0.128"), 1);
+  assert.equal(c("0.5.0", "1.0.128-beta.5"), -1);
+  assert.equal(c(undefined, "1.0.0"), -1);
+});
+
+test("your tags become directory tags: spelling folded, vague and rare ones dropped, disliked never", () => {
+  const P = loadPlugin();
+  assert.equal(P._tagKey("Hip-Hop"), "hip hop");
+  assert.equal(P._tagKey("Drum & Bass"), "drum and bass");
+  const index = P._directoryTagIndex([
+    { name: "jazz", stationcount: 3000 }, { name: "hip hop", stationcount: 900 }, { name: "hiphop", stationcount: 50 },
+    { name: "drum and bass", stationcount: 200 }, { name: "music", stationcount: 9000 }, { name: "obscure", stationcount: 3 },
+    { name: "metal", stationcount: 400 },
+  ]);
+  assert.equal(index["hip hop"].name, "hip hop");
+  assert.equal(index.music, undefined);
+  assert.equal(index.obscure, undefined);
+  const got = P._tasteTags({
+    libraryTags: [
+      { name: "Hip-Hop", track_count: 100, liked: 0 }, { name: "Jazz", track_count: 20, liked: 1 },
+      { name: "Metal", track_count: 300, liked: -1 }, { name: "Music", track_count: 999 }, { name: "Obscure", track_count: 50 },
+    ],
+    favorites: [{ tags: ["drum and bass", "metal"] }, { tags: [] }],
+    recents: [],
+  }, index, 4);
+  assert.deepEqual(got.map((t) => t.tag), ["jazz", "hip hop", "drum and bass"]);
+  assert.equal(got[1].why, "100 tracks in your library");
+  assert.equal(got[2].why, "Like stations you play");
+  assert.equal(got[1].label, "Hip hop");
+});
+
+test("Home suggests stations under your tags and popular ones, leaving out your own and repeats", async () => {
+  const fav = { id: "uuid-1", uuid: "uuid-1", name: "Station 1", url: "https://s.example/1", image: null, country: null, tags: ["jazz"], codec: null, bitrate: null };
+  const h = await start({
+    seed: { favorites: [fav] },
+    tags: [{ name: "Jazz", track_count: 40 }],
+    respond: (u) => {
+      if (u.includes("/json/tags?")) return [{ name: "jazz", stationcount: 3000 }];
+      if (u.includes("tagExact=true&tag=jazz")) return [row(1), row(2), row(3)];
+      if (u.includes("/stations/search") && u.includes("order=clickcount")) return [row(3), row(4)];
+      return [];
+    },
+  });
+  await flush();
+  const sections = h.view.children.filter((c) => c.type === "section").map((c) => c.title);
+  assert.deepEqual(sections, ["Favorites", "For you", "Popular today"]);
+  const forYou = h.view.children.find((c) => c.title === "For you");
+  assert.equal(forYou.children[0].title, "Jazz");
+  assert.equal(forYou.children[0].status, "40 tracks in your library");
+  assert.deepEqual(forYou.children[1].items.map((i) => i.id), ["uuid-2", "uuid-3"]);
+  const popular = h.view.children.find((c) => c.title === "Popular today");
+  assert.deepEqual(popular.children[0].items.map((i) => i.id), ["uuid-4"]);
+  // A suggestion plays and stars like any station; starred, it moves to Favorites.
+  await h.act("favorite", { itemId: "uuid-2" });
+  assert.deepEqual(h.kv.get("favorites").map((s) => s.id), ["uuid-1", "uuid-2"]);
+  assert.deepEqual(h.view.children.find((c) => c.title === "For you").children[1].items.map((i) => i.id), ["uuid-3"]);
+  // More opens Discover on that tag.
+  await h.act("open-genre", { tag: "jazz" });
+  assert.ok(h.urls.some((u) => u.includes("/stations/search") && u.includes("tag=jazz") && !u.includes("tagExact")));
+});
+
+test("without a library or a directory, Home still offers popular stations, or says it couldn't", async () => {
+  const ok = await start({ respond: (u) => (u.includes("/stations/search") ? [row(5)] : u.includes("/json/tags") ? new Error("x") : []) });
+  await flush();
+  assert.ok(ok.view.children.some((c) => c.title === "Popular today"));
+  const bad = await start({ respond: () => new Error("offline") });
+  await flush();
+  assert.equal(find(bad.view, "toolbar") && bad.view.children.at(-1).statusVariant, "error");
+});
+
+test("Add a station opens a dialog where the host draws one, else a section; Cancel closes it", async () => {
+  const h = await start({ appVersion: "1.0.128-beta.5" });
+  assert.equal(find(h.view, "dialog"), null);
+  await h.act("open-add");
+  assert.equal(find(h.view, "dialog").title, "Add a station");
+  await h.act("close-add");
+  assert.equal(find(h.view, "dialog"), null);
+  const old = await start({ appVersion: "0.5.0" });
+  await old.act("open-add");
+  assert.equal(find(old.view, "dialog"), null);
+  assert.ok(old.view.children.some((c) => c.type === "section" && c.title === "Add a station"));
+});
+
+test("adding a station closes the dialog", async () => {
+  const h = await start({ appVersion: "1.0.128-beta.5" });
+  await h.act("open-add");
+  await h.act("form-url", { value: "https://stream.example.org/live" });
+  await h.act("add-own");
+  assert.equal(h.kv.get("favorites").length, 1);
+  assert.equal(find(h.view, "dialog"), null);
+});
+
+test("with no favorites, the Home shelf offers suggestions, and keeps them for the next start", async () => {
+  const respond = (u) => (u.includes("/stations/search") ? [row(4), row(5)] : []);
+  const h = await start({ respond });
+  await flush();
+  const got = await h.shelf(20);
+  assert.equal(got.status, "ok");
+  assert.deepEqual(got.items.map((i) => i.id), ["uuid-4", "uuid-5"]);
+  assert.equal(got.items[0].tracks[0].is_live, true);
+  assert.deepEqual(h.kv.get("suggested").map((s) => s.id), ["uuid-4", "uuid-5"]);
+  assert.equal(h.kv.get("suggested")[0].listenersToday, undefined, "saved without today's numbers");
+  // Restarted offline: the saved picks answer at once, and still play.
+  const again = await start({ seed: { suggested: h.kv.get("suggested") }, respond: () => new Error("offline") });
+  assert.deepEqual((await again.shelf(20)).items.map((i) => i.id), ["uuid-4", "uuid-5"]);
+  // A favorite takes the shelf back.
+  await h.act("favorite", { itemId: "uuid-5" });
+  assert.deepEqual((await h.shelf(20)).items.map((i) => i.id), ["uuid-5"]);
 });

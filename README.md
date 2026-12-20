@@ -2,11 +2,14 @@
 
 - **Discover**: search the [Radio Browser](https://www.radio-browser.info)
   community directory by name, genre and country.
-- **My stations**: your favorites, what you played recently, and stations you
-  add by their address (a stream, or a `.pls` / `.m3u` file). Each shows how
-  many people started it through Radio Browser today, and says so when its
-  stream has stopped working. An address the directory knows gets the
-  station's name, logo, country and tags.
+- **Home**: your favorites and what you played recently, then **For you** —
+  stations in the genres your library is tagged with most, and the genres of
+  the stations you play — and the most played stations today (in your country,
+  when you picked one in Discover). Each station shows how many people started
+  it through Radio Browser today, and says so when its stream has stopped
+  working.
+- **Add a station…** by its address (a stream, or a `.pls` / `.m3u` file). An
+  address the directory knows gets the station's name, logo, country and tags.
 - **More like this** on any station with tags: other stations sharing them.
 - **Songs heard**: the songs your stations played, when the station says what it
   is playing. Play one and Vibo looks for it in your library, then in your
@@ -21,9 +24,11 @@ Requires Vibo **1.0.128** or newer (live stations in the queue:
 
 Searches go to Radio Browser. Playing a station from its directory is reported
 there as one play, without any account or identifier; that is what its ranking
-is made of. Opening My stations asks it for your favorite and recent stations
-by their directory id (at most every 10 minutes), and an address you add is
-looked up there to find the station. Requests say they come from
+is made of. Opening Home asks it for your favorite and recent stations by their directory
+id, and for stations in your top few genres (by the genre's name, such as
+"jazz"), at most every 10 minutes. Your library itself — its tracks, artists
+and the full list of its tags — is read on this computer and never sent. An
+address you add is looked up there to find the station. Requests say they come from
 `Vibo-LiveRadio/<version>`, as Radio Browser asks. The station itself is played straight from its own server. The list
 of songs heard stays on this computer.
 
@@ -32,6 +37,7 @@ of songs heard stays on this computer.
 | Permission | Why |
 |---|---|
 | `network:*.api.radio-browser.info` | Search stations, refresh yours, look up an address, count a play |
+| `library:read` | Read your library's tags to suggest stations in your genres |
 | `playback:control` | Play the station you picked |
 | `playback:read` | Keep the list of songs heard |
 | `network:*` (asked only when needed) | Read a `.pls` / `.m3u` file you add |
