@@ -52,12 +52,96 @@ test("a directory row becomes a station; unplayable ones and copies are dropped"
   assert.equal(P._describe(got[0]), "Greece · jazz, funk · MP3 128 kbps");
 });
 
-test("today's plays end the subtitle, shortened; none or zero says nothing", () => {
+test("today's listeners end the subtitle: the mean of the 48-hour count and the day-on-day trend", () => {
   const P = loadPlugin();
-  assert.equal(P._describe(P._toStation(row(1, { clickcount: 2140 }))), "Greece · jazz, funk · MP3 128 kbps · 2.1k plays today");
-  assert.equal(P._describe(P._toStation(row(1, { clickcount: 0 }))), "Greece · jazz, funk · MP3 128 kbps");
-  assert.deepEqual([1, 940, 1000, 9999, 12345, 1250000].map(P._formatPlays),
-    ["1 play today", "940 plays today", "1k plays today", "9.9k plays today", "12k plays today", "1.2M plays today"]);
+  assert.equal(P._describe(P._toStation(row(1, { clickcount: 4242, clicktrend: 100, lastcheckok: 1 }))),
+    "Greece · jazz, funk · MP3 128 kbps · 2.1k listeners today");
+  assert.equal(P._listenersToday(0, 0), null);
+  assert.equal(P._listenersToday(10, undefined), null, "no trend, no guess");
+  assert.equal(P._listenersToday(10, -10), null, "nobody today");
+  assert.equal(P._listenersToday(10, 30), 10, "never more than the whole count");
+  assert.deepEqual([1, 940, 1000, 9999, 12345, 1250000].map(P._formatListeners),
+    ["1 listener today", "940 listeners today", "1k listeners today", "9.9k listeners today", "12k listeners today", "1.2M listeners today"]);
+});
+
+test("a station that fails the directory's checks says since when", () => {
+  const P = loadPlugin();
+  const now = new Date(2026, 11, 20, 12, 0).getTime();
+  const at = (d, h) => new Date(2026, 11, d, h, 5).getTime();
+  assert.equal(P._formatOffline(at(20, 9), now), "Offline since 09:05");
+  assert.equal(P._formatOffline(at(19, 23), now), "Offline since yesterday");
+  assert.equal(P._formatOffline(at(15, 9), now), "Offline for 5 days");
+  assert.equal(P._formatOffline(null, now), "Offline");
+  const dead = P._toStation(row(1, { lastcheckok: 0, lastcheckoktime_iso8601: new Date(at(19, 8)).toISOString(), clickcount: 50, clicktrend: 0 }));
+  assert.equal(P._describe(dead, now), "Offline since yesterday · Greece · jazz, funk · MP3 128 kbps");
+});
+
+test("the User-Agent version is the manifest's", () => {
+  const P = loadPlugin();
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"));
+  assert.equal(P._version, manifest.version);
+});
+
+test("favorites are refreshed from the directory; today's numbers are never saved; a typed name stays", async () => {
+  const fav = { id: "uuid-1", uuid: "uuid-1", name: "My name", ownName: true, url: "https://old/1", image: null, country: null, tags: [], codec: null, bitrate: null };
+  const h = await start({
+    seed: { favorites: [fav] },
+    respond: (u) => (u.includes("/stations/byuuid?uuids=uuid-1") ? [row(1, { favicon: "https://logo/1.png", clickcount: 40, clicktrend: 0, lastcheckok: 0 })] : []),
+  });
+  await flush();
+  const item = h.list().items[0];
+  assert.equal(item.title, "My name");
+  assert.equal(item.imageUrl, "https://logo/1.png");
+  assert.match(item.subtitle, /^Offline/);
+  const saved = h.kv.get("favorites")[0];
+  assert.equal(saved.image, "https://logo/1.png");
+  assert.equal(saved.url, "https://s.example/1");
+  assert.equal(saved.listenersToday, undefined);
+  assert.equal(saved.offline, undefined);
+  const asked = h.urls.filter((u) => u.includes("/byuuid")).length;
+  await h.act("set-tab", { tabId: "discover" });
+  await h.act("set-tab", { tabId: "stations" });
+  assert.equal(h.urls.filter((u) => u.includes("/byuuid")).length, asked, "not again within 10 minutes");
+});
+
+test("a station added by address takes the directory's details but plays the address given", async () => {
+  const h = await start({
+    respond: (u) => (u.includes("/stations/byurl?url=" + encodeURIComponent("https://ice/fip")) ? [row(7, { favicon: "https://logo/7.png" })] : []),
+  });
+  await h.act("form-url", { value: "https://ice/fip" });
+  await h.act("add-own");
+  const saved = h.kv.get("favorites")[0];
+  assert.equal(saved.uuid, "uuid-7");
+  assert.equal(saved.name, "Station 7");
+  assert.equal(saved.url, "https://ice/fip");
+  assert.equal(saved.image, "https://logo/7.png");
+});
+
+test("an address the directory doesn't know is still added, named after its host", async () => {
+  const h = await start({ respond: () => [] });
+  await h.act("form-url", { value: "https://stream.example.org/live" });
+  await h.act("add-own");
+  const saved = h.kv.get("favorites")[0];
+  assert.equal(saved.uuid, null);
+  assert.equal(saved.name, "stream.example.org");
+});
+
+test("More like this searches the station's tags, widens to one tag when two find little, and leaves the station out", async () => {
+  const h = await start({
+    respond: (u) => {
+      if (!u.includes("/stations/search")) return [];
+      if (u.includes("tagList=jazz%2Cfunk")) return [row(1)];
+      if (/tagList=jazz(&|$)/.test(u)) return [row(1), row(2), row(3)];
+      return [row(1), row(9)];
+    },
+  });
+  await h.act("set-tab", { tabId: "discover" });
+  await h.act("similar", { itemId: "uuid-1" });
+  assert.deepEqual(h.list().items.map((i) => i.id), ["uuid-2", "uuid-3"]);
+  assert.match(find(h.view, "toolbar").status, /Stations like .Station 1.: jazz$/);
+  await h.act("clear-similar");
+  assert.deepEqual(h.list().items.map((i) => i.id), ["uuid-1", "uuid-9"]);
+  assert.equal(find(h.view, "toolbar"), null);
 });
 
 test("playlist files are read for their first address; .m3u8 is a stream", () => {

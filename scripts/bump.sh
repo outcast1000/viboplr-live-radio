@@ -53,6 +53,16 @@ CURRENT="$CURRENT" NEW="$NEW" node -e '
   fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
 '
 
+# index.js names its version in the User-Agent it sends Radio Browser.
+NEW="$NEW" node -e '
+  var fs = require("fs");
+  var p = "index.js";
+  var text = fs.readFileSync(p, "utf8");
+  var next = text.replace(/^var VERSION = "[^"]*";$/m, "var VERSION = \"" + process.env.NEW + "\";");
+  if (next === text) { console.error("index.js: no VERSION line to update"); process.exit(1); }
+  fs.writeFileSync(p, next);
+'
+
 NEW="$NEW" node -e '
   var fs = require("fs");
   var p = "CHANGELOG.md";
@@ -78,6 +88,7 @@ NEW="$NEW" node -e '
 
 echo "Bumped $CURRENT -> $NEW"
 echo " - manifest.json version updated"
+echo " - index.js VERSION updated"
 echo " - CHANGELOG.md: added '## v$NEW' (fill in the TODO)"
 echo
 echo "Next: edit the changelog, then commit and release:"

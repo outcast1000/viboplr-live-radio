@@ -16,7 +16,7 @@
   ],
   "optionalPermissions": ["network:*"],
   "permissionReasons": {
-    "network:*.api.radio-browser.info": "Search the Radio Browser station directory, and count a play there (that is how it ranks stations)",
+    "network:*.api.radio-browser.info": "Search the Radio Browser station directory, keep your stations up to date from it, look up an address you add, and count a play there (that is how it ranks stations)",
     "playback:control": "Play the station you picked",
     "playback:read": "Keep the list of songs your stations played",
     "network:*": "Read a station's playlist file (.pls or .m3u) when you add one by its address"

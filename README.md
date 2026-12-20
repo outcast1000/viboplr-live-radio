@@ -3,7 +3,11 @@
 - **Discover**: search the [Radio Browser](https://www.radio-browser.info)
   community directory by name, genre and country.
 - **My stations**: your favorites, what you played recently, and stations you
-  add by their address (a stream, or a `.pls` / `.m3u` file).
+  add by their address (a stream, or a `.pls` / `.m3u` file). Each shows how
+  many people started it through Radio Browser today, and says so when its
+  stream has stopped working. An address the directory knows gets the
+  station's name, logo, country and tags.
+- **More like this** on any station with tags: other stations sharing them.
 - **Songs heard**: the songs your stations played, when the station says what it
   is playing. Play one and Vibo looks for it in your library, then in your
   streaming plugins.
@@ -17,14 +21,17 @@ Requires Vibo **1.0.128** or newer (live stations in the queue:
 
 Searches go to Radio Browser. Playing a station from its directory is reported
 there as one play, without any account or identifier; that is what its ranking
-is made of. The station itself is played straight from its own server. The list
+is made of. Opening My stations asks it for your favorite and recent stations
+by their directory id (at most every 10 minutes), and an address you add is
+looked up there to find the station. Requests say they come from
+`Vibo-LiveRadio/<version>`, as Radio Browser asks. The station itself is played straight from its own server. The list
 of songs heard stays on this computer.
 
 ## Permissions
 
 | Permission | Why |
 |---|---|
-| `network:*.api.radio-browser.info` | Search stations and count a play |
+| `network:*.api.radio-browser.info` | Search stations, refresh yours, look up an address, count a play |
 | `playback:control` | Play the station you picked |
 | `playback:read` | Keep the list of songs heard |
 | `network:*` (asked only when needed) | Read a `.pls` / `.m3u` file you add |

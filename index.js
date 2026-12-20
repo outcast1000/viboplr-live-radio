@@ -11,12 +11,22 @@
 var VIEW = "radio";
 var DEFAULT_SERVER = "de1.api.radio-browser.info";
 var SERVER_LIST_URL = "https://all.api.radio-browser.info/json/servers";
-var USER_AGENT = "Vibo";
+// Radio Browser asks every client for "AppName/version". scripts/bump.sh keeps
+// VERSION in step with manifest.json, and a test checks it.
+var VERSION = "0.1.1";
+var USER_AGENT = "Vibo-LiveRadio/" + VERSION;
 var TIMEOUT_MS = 12000;
 var PAGE = 60;
 var MAX_RECENT = 12;
 var MAX_HEARD = 500;
 var HEARD_SHOWN = 200;
+// The directory caches its own answers for 10 minutes: asking sooner gets
+// the same numbers back.
+var REFRESH_MS = 10 * 60 * 1000;
+var BYUUID_CHUNK = 100;
+// "More like this" starts from two of a station's tags and falls back to one
+// when two find fewer stations than this.
+var SIMILAR_MIN = 10;
 
 // Radio Browser's most used tags are a mix of genres, countries and regions
 // ("south-america", "usa"), so the genre list is chosen by hand.
@@ -65,28 +75,57 @@ function toStation(row) {
     tags: trim(row.tags).split(",").map(trim).filter(Boolean).slice(0, 3),
     codec: codec && codec.toUpperCase() !== "UNKNOWN" ? codec : null,
     bitrate: row.bitrate > 0 ? row.bitrate : null,
-    // Plays started through Radio Browser in the last 24 hours — its own
-    // count, not listeners. Only a fresh directory row carries it: `kept`
-    // drops it before a station is saved, where it would go stale.
-    playsToday: row.clickcount > 0 ? row.clickcount : null
+    // The fields below describe the station today, so they live in memory
+    // only: `kept` drops them before a station is saved, where they would go
+    // stale, and `refreshSaved` fetches them again.
+    listenersToday: listenersToday(row.clickcount, row.clicktrend),
+    // Radio Browser tests every stream from servers in several countries;
+    // `lastcheckok` is their majority verdict.
+    offline: row.lastcheckok === 0,
+    workedAt: Date.parse(trim(row.lastcheckoktime_iso8601)) || null
   };
 }
 
-/** The station as saved in favorites / recents: without today's count. */
+var FRESH_FIELDS = ["listenersToday", "offline", "workedAt"];
+
+/** The station as saved in favorites / recents: without what changes daily. */
 function kept(station) {
   var copy = {};
-  Object.keys(station).forEach(function (k) { if (k !== "playsToday") copy[k] = station[k]; });
+  Object.keys(station).forEach(function (k) { if (FRESH_FIELDS.indexOf(k) < 0) copy[k] = station[k]; });
   return copy;
 }
 
-/** "1 play today", "940 plays today", "2.1k plays today", "12k plays today". */
-function formatPlays(n) {
+/** People who started a station through Radio Browser in the last 24 hours.
+ *  It counts a listener once a day per station. `clickcount` covers every
+ *  click the server still keeps — 48 hours on all mirrors
+ *  (`clicks_timeout_seconds: 172800`) — and `clicktrend` is the last 24 hours
+ *  minus the 24 before, so the last day is (count + trend) / 2. */
+function listenersToday(count, trend) {
+  if (!(count > 0) || typeof trend !== "number") return null;
+  var n = Math.max(0, Math.min(count, Math.round((count + trend) / 2)));
+  return n > 0 ? n : null;
+}
+
+/** "1 listener today", "940 listeners today", "2.1k …", "12k …". */
+function formatListeners(n) {
   if (!(n > 0)) return null;
   var short = n < 1000 ? String(n)
     : n < 10000 ? (Math.floor(n / 100) / 10) + "k"
     : n < 1000000 ? Math.floor(n / 1000) + "k"
     : (Math.floor(n / 100000) / 10) + "M";
-  return short + (n === 1 ? " play today" : " plays today");
+  return short + (n === 1 ? " listener today" : " listeners today");
+}
+
+/** "Offline since 14:20", "Offline since yesterday", "Offline for 5 days",
+ *  or "Offline" when it never worked. */
+function formatOffline(workedAt, now) {
+  if (!workedAt) return "Offline";
+  var d = new Date(workedAt);
+  var start = function (t) { return new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime(); };
+  var days = Math.round((start(new Date(now)) - start(d)) / 86400000);
+  if (days <= 0) return "Offline since " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  if (days === 1) return "Offline since yesterday";
+  return "Offline for " + days + " days";
 }
 
 /** One row per stream address: the directory holds many copies of a station. */
@@ -104,10 +143,22 @@ function toStations(rows) {
   return dedupe((Array.isArray(rows) ? rows : []).map(toStation).filter(Boolean));
 }
 
-function describe(station) {
+function describe(station, now) {
   var quality = [station.codec, station.bitrate ? station.bitrate + " kbps" : null].filter(Boolean).join(" ");
-  var parts = [station.country, (station.tags || []).join(", "), quality, formatPlays(station.playsToday)].filter(Boolean);
+  var parts = [
+    station.offline ? formatOffline(station.workedAt, now || Date.now()) : null,
+    station.country, (station.tags || []).join(", "), quality,
+    station.offline ? null : formatListeners(station.listenersToday)
+  ].filter(Boolean);
   return parts.length ? parts.join(" · ") : "Your station";
+}
+
+/** A copy of `base` with `extra`'s fields on top. */
+function withFields(base, extra) {
+  var copy = {};
+  Object.keys(base).forEach(function (k) { copy[k] = base[k]; });
+  Object.keys(extra).forEach(function (k) { copy[k] = extra[k]; });
+  return copy;
 }
 
 function toTrack(station) {
@@ -131,9 +182,14 @@ function searchPath(filters, offset, limit) {
     "order=" + encodeURIComponent(filters.order || "clickcount"),
     "reverse=" + (filters.order === "name" ? "false" : "true")
   ];
-  if (filters.query) q.push("name=" + encodeURIComponent(filters.query));
+  if (filters.similar) {
+    // Every tag in the list has to match.
+    q.push("tagList=" + encodeURIComponent(filters.similar.tags.join(",")));
+  } else {
+    if (filters.query) q.push("name=" + encodeURIComponent(filters.query));
+    if (filters.genre) q.push("tag=" + encodeURIComponent(filters.genre));
+  }
   if (filters.country) q.push("countrycode=" + encodeURIComponent(filters.country));
-  if (filters.genre) q.push("tag=" + encodeURIComponent(filters.genre));
   return "/json/stations/search?" + q.join("&");
 }
 
@@ -191,7 +247,10 @@ var recents = [];
 var heard = [];
 var countries = [];
 var tab = "stations";
-var filters = { query: "", country: "", genre: "", order: "clickcount" };
+// `similar` ({ id, name, tags }) replaces name and genre with "stations like
+// this one" until the user searches or picks a genre.
+var filters = { query: "", country: "", genre: "", order: "clickcount", similar: null };
+var refreshedAt = 0;
 // `seq` outdates answers to a search the user has already changed.
 var results = { stations: [], offset: 0, more: false, loading: false, error: null, started: false, seq: 0 };
 var form = { name: "", url: "", busy: false };
@@ -250,7 +309,13 @@ async function search(append) {
   try {
     var rows = await directory(searchPath(filters, offset, PAGE));
     if (seq !== results.seq) return;
+    var like = filters.similar;
+    if (like && !append && like.tags.length > 1 && (Array.isArray(rows) ? rows.length : 0) < SIMILAR_MIN) {
+      like.tags = like.tags.slice(0, 1);
+      return search(false);
+    }
     var found = toStations(rows);
+    if (like) found = found.filter(function (s) { return s.id !== like.id; });
     results.stations = append ? dedupe(results.stations.concat(found)) : found;
     results.offset = offset + PAGE;
     results.more = Array.isArray(rows) && rows.length === PAGE;
@@ -295,8 +360,8 @@ function findStation(id) {
 
 function play(station) {
   api.playback.playTracks([toTrack(station)], 0, { name: station.name, coverUrl: station.image, source: "live-radio" });
-  recents = [kept(station)].concat(recents.filter(function (s) { return !sameStation(station)(s); })).slice(0, MAX_RECENT);
-  save("recents", recents);
+  recents = [station].concat(recents.filter(function (s) { return !sameStation(station)(s); })).slice(0, MAX_RECENT);
+  save("recents", recents.map(kept));
   render();
   // Radio Browser asks players to report a play: it is what its ranking is.
   if (station.uuid) {
@@ -308,9 +373,75 @@ function play(station) {
 
 function setFavorite(station, on) {
   favorites = favorites.filter(function (s) { return !sameStation(station)(s); });
-  if (on) favorites = favorites.concat([kept(station)]);
-  save("favorites", favorites);
+  if (on) favorites = favorites.concat([station]);
+  save("favorites", favorites.map(kept));
   render();
+}
+
+/** Your favorites and recent stations as the directory has them now: logo,
+ *  address, quality, today's listeners and whether the stream works. One
+ *  request per 100 stations, at most once per REFRESH_MS. Stations the
+ *  directory no longer lists are left as they are. */
+async function refreshSaved() {
+  var now = Date.now();
+  if (now - refreshedAt < REFRESH_MS) return;
+  var uuids = [];
+  favorites.concat(recents).forEach(function (s) { if (s.uuid && uuids.indexOf(s.uuid) < 0) uuids.push(s.uuid); });
+  if (!uuids.length) return;
+  refreshedAt = now;
+  var fresh = {};
+  try {
+    for (var i = 0; i < uuids.length; i += BYUUID_CHUNK) {
+      var chunk = uuids.slice(i, i + BYUUID_CHUNK).map(encodeURIComponent).join(",");
+      toStations(await directory("/json/stations/byuuid?uuids=" + chunk)).forEach(function (s) {
+        if (s.uuid) fresh[s.uuid] = s;
+      });
+    }
+  } catch (e) {
+    console.error("Couldn't refresh your stations:", e);
+    refreshedAt = 0;
+    return;
+  }
+  if (!api) return;
+  var update = function (list) {
+    return list.map(function (s) {
+      var f = s.uuid && fresh[s.uuid];
+      if (!f) return s;
+      // A name the user typed when adding the station stays theirs.
+      return s.ownName ? withFields(f, { name: s.name, ownName: true }) : f;
+    });
+  };
+  favorites = update(favorites);
+  recents = update(recents);
+  save("favorites", favorites.map(kept));
+  save("recents", recents.map(kept));
+  render();
+}
+
+/** The directory's entry for a stream address, or null. */
+async function listedAt(urls) {
+  for (var i = 0; i < urls.length; i++) {
+    if (urls.indexOf(urls[i]) < i) continue;
+    try {
+      var found = toStations(await directory("/json/stations/byurl?url=" + encodeURIComponent(urls[i])));
+      if (found.length) return found[0];
+    } catch (e) {
+      console.error("Couldn't look the station up in the directory:", e);
+      return null;
+    }
+  }
+  return null;
+}
+
+function showSimilar(station) {
+  if (!station.tags || !station.tags.length) return;
+  filters.similar = { id: station.id, name: station.name, tags: station.tags.slice(0, 2) };
+  filters.query = "";
+  filters.genre = "";
+  tab = "discover";
+  confirmClear = false;
+  search(false);
+  loadCountries();
 }
 
 async function addOwn() {
@@ -329,10 +460,19 @@ async function addOwn() {
       stream = res.status >= 200 && res.status < 300 ? firstStreamUrl(await res.text()) : null;
       if (!stream) throw new Error("no stream address in the playlist file");
     }
+    var name = trim(form.name);
     var station = {
-      id: stream, uuid: null, name: trim(form.name) || hostName(stream), url: stream,
+      id: stream, uuid: null, name: name || hostName(stream), url: stream,
       image: null, country: null, tags: [], codec: null, bitrate: null
     };
+    // A station the directory lists gets its name, logo, country and tags —
+    // and is refreshed and counted like one found in Discover. It still plays
+    // the address the user gave.
+    var listed = await listedAt([stream, url]);
+    if (listed) {
+      station = withFields(listed, { url: stream });
+      if (name) station = withFields(station, { name: name, ownName: true });
+    }
     form = { name: "", url: "", busy: false };
     setFavorite(station, true);
   } catch (e) {
@@ -358,6 +498,7 @@ function stationRow(station) {
     isLive: true,
     action: "play-station",
     actions: ["play-station", isFavorite(station) ? "unfavorite" : "favorite"]
+      .concat(station.tags && station.tags.length ? ["similar"] : [])
   };
 }
 
@@ -371,7 +512,8 @@ function stationList(stations) {
     actions: [
       { id: "play-station", label: "Play", icon: "▶" },
       { id: "favorite", label: "Add to favorites", icon: "☆" },
-      { id: "unfavorite", label: "Remove from favorites", icon: "★" }
+      { id: "unfavorite", label: "Remove from favorites", icon: "★" },
+      { id: "similar", label: "More like this", icon: "≈" }
     ]
   };
 }
@@ -416,13 +558,22 @@ function discoverTab() {
       ]
     }
   ];
+  if (filters.similar) {
+    out.push({
+      type: "toolbar",
+      buttons: [{ label: "Show all stations", action: "clear-similar" }],
+      status: "Stations like \u201c" + filters.similar.name + "\u201d: " + filters.similar.tags.join(", ")
+    });
+  }
   if (results.stations.length) out.push(stationList(results.stations));
   if (results.error) {
     out.push({ type: "toolbar", buttons: [{ label: "Try again", action: "retry" }], status: results.error, statusVariant: "error" });
   } else if (results.loading) {
     out.push({ type: "loading", message: "Loading stations…" });
   } else if (!results.stations.length) {
-    out.push({ type: "text", content: "<p>No stations match. Try another name, genre or country.</p>" });
+    out.push({ type: "text", content: filters.similar
+      ? "<p>No other stations share these tags" + (filters.country ? " in this country" : "") + ".</p>"
+      : "<p>No stations match. Try another name, genre or country.</p>" });
   } else if (results.more) {
     out.push({ type: "button", label: "Show more", action: "more", variant: "secondary" });
   }
@@ -482,6 +633,8 @@ function openTab(next) {
   if (tab === "discover") {
     if (!results.started) search(false);
     loadCountries();
+  } else if (tab === "stations") {
+    refreshSaved();
   }
 }
 
@@ -519,8 +672,10 @@ function registerActions() {
   var on = function (id, fn) { api.ui.onAction(id, fn); };
   on("set-tab", function (d) { openTab(d && (d.tabId || d.tab || d.id)); });
   on("open-discover", function () { openTab("discover"); });
-  on("search", function (d) { filters.query = trim(d && d.query); search(false); });
-  on("set-genre", function (d) { filters.genre = trim(d && d.value); search(false); });
+  on("search", function (d) { filters.query = trim(d && d.query); filters.similar = null; search(false); });
+  on("set-genre", function (d) { filters.genre = trim(d && d.value); filters.similar = null; search(false); });
+  on("clear-similar", function () { filters.similar = null; search(false); });
+  on("similar", withStation(showSimilar));
   on("set-country", function (d) { filters.country = trim(d && d.value); save("country", filters.country); search(false); });
   on("set-order", function (d) { filters.order = trim(d && d.value) || "clickcount"; search(false); });
   on("retry", function () { search(results.stations.length > 0); loadCountries(); });
@@ -595,6 +750,7 @@ async function activate(hostApi) {
   }));
 
   render();
+  refreshSaved();
 }
 
 function deactivate() {
@@ -610,7 +766,10 @@ return {
   _toStation: toStation,
   _toStations: toStations,
   _describe: describe,
-  _formatPlays: formatPlays,
+  _formatListeners: formatListeners,
+  _listenersToday: listenersToday,
+  _formatOffline: formatOffline,
+  _version: VERSION,
   _searchPath: searchPath,
   _isPlaylistUrl: isPlaylistUrl,
   _firstStreamUrl: firstStreamUrl,
