@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- **Now playing** at the top of Home: the station Vibo is playing, with its star, so you can add it to your favorites (or take it out) without looking for it.
+- Right-click a station in Vibo's queue, or the player bar while a station plays: **Add to favorites** / **Remove from favorites**. Needs a Vibo with menu items for stations; older versions just don't show them.
+- A favorite the directory gave a new address is still recognised at its old one, so a station queued before the change isn't offered as new.
+
 ## 0.2.0
 
 - **Home** replaces My stations as the first tab: your favorites and recently played stations, then **For you**, stations in the genres your library is tagged with most (and the genres of the stations you play), each with a **More** that opens Discover on that genre, and **Popular today** (or popular in the country you picked in Discover).

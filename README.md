@@ -16,6 +16,9 @@
   streaming plugins.
 - Favorites also show on **Home**, and stations can be searched from
   Cmd/Ctrl+K.
+- **Star the station you're listening to**: it sits at the top of Home under
+  **Now playing**, and right-clicking a station in Vibo's queue or player bar
+  offers **Add to favorites** / **Remove from favorites**.
 
 Requires Vibo **1.0.128** or newer (live stations in the queue:
 `PluginTrack.is_live` and `api.playback.onStreamTitle`).

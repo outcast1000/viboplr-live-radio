@@ -13,7 +13,7 @@ var DEFAULT_SERVER = "de1.api.radio-browser.info";
 var SERVER_LIST_URL = "https://all.api.radio-browser.info/json/servers";
 // Radio Browser asks every client for "AppName/version". scripts/bump.sh keeps
 // VERSION in step with manifest.json, and a test checks it.
-var VERSION = "0.2.0";
+var VERSION = "0.3.0";
 var USER_AGENT = "Vibo-LiveRadio/" + VERSION;
 var TIMEOUT_MS = 12000;
 var PAGE = 60;
@@ -391,6 +391,16 @@ var shelfPicks = [];
 // The shelf's fetch should answer within the host's 5s budget.
 var SHELF_WAIT_MS = 4000;
 var confirmClear = false;
+// The station Vibo is playing (a queue entry with `is_live`), or null. Shown
+// at the top of Home so it can be starred without hunting for it.
+var playing = null;
+// Vibo's track menus: a station (queue row, player bar) gets Add / Remove
+// from favorites. Two items, filtered by stream address, because the host
+// builds a menu without asking the plugin anything.
+var MENU_ADD = "menu-favorite";
+var MENU_REMOVE = "menu-unfavorite";
+// Old addresses kept per station after the directory moved it.
+var MAX_FORMER_URLS = 3;
 
 function save(key, value) {
   api.storage.set(key, value).catch(function (e) { console.error("Failed to save " + key + ":", e); });
@@ -572,8 +582,17 @@ async function fetchSuggestions() {
 // Stations
 // ---------------------------------------------------------------------------
 
+/** Every address a station is known by: its own, then the ones a directory
+ *  refresh replaced (`formerUrls`), which a queue entry may still play. */
+function stationUrls(station) {
+  return [station.url].concat(Array.isArray(station.formerUrls) ? station.formerUrls : []).filter(Boolean);
+}
+
 function sameStation(a) {
-  return function (b) { return a.id === b.id || a.url === b.url; };
+  var urls = stationUrls(a);
+  return function (b) {
+    return a.id === b.id || stationUrls(b).some(function (u) { return urls.indexOf(u) >= 0; });
+  };
 }
 
 function isFavorite(station) {
@@ -585,7 +604,7 @@ function suggested() {
 }
 
 function findStation(id) {
-  return favorites.concat(recents, results.stations, suggested(), shelfPicks).filter(function (s) { return s.id === id; })[0] || null;
+  return favorites.concat(recents, results.stations, suggested(), shelfPicks, playing ? [playing] : []).filter(function (s) { return s.id === id; })[0] || null;
 }
 
 /** The station the host's own list asks to play: `url`, and `name` / `image` in
@@ -593,7 +612,7 @@ function findStation(id) {
 function stationByUrl(data) {
   var url = trim(data && data.url);
   if (!isHttp(url)) return null;
-  return favorites.concat(recents, results.stations, suggested(), shelfPicks, offered).filter(function (s) { return s.url === url; })[0] || {
+  return favorites.concat(recents, results.stations, suggested(), shelfPicks, offered).filter(function (s) { return stationUrls(s).indexOf(url) >= 0; })[0] || {
     id: url, uuid: null, name: trim(data.name) || url, url: url, image: isHttp(trim(data.image)) ? trim(data.image) : null,
     country: null, tags: [], codec: null, bitrate: null
   };
@@ -616,7 +635,36 @@ function setFavorite(station, on) {
   favorites = favorites.filter(function (s) { return !sameStation(station)(s); });
   if (on) favorites = favorites.concat([station]);
   save("favorites", favorites.map(kept));
+  registerMenu();
   render();
+}
+
+/** (Re)register the station menu items for the current favorites. Hosts before
+ *  the `station` target show them nowhere, so this is safe on any host. */
+function registerMenu() {
+  if (!api || !api.contextMenu || typeof api.contextMenu.registerItem !== "function") return;
+  var urls = favorites.reduce(function (all, s) { return all.concat(stationUrls(s)); }, []);
+  api.contextMenu.registerItem({ id: MENU_ADD, label: "Add to favorites", targets: ["station"], stationFilter: { except: urls } });
+  api.contextMenu.registerItem({ id: MENU_REMOVE, label: "Remove from favorites", targets: ["station"], stationFilter: { only: urls } });
+}
+
+/** The station a menu target names: one known here, else one made from it. */
+function stationFromTarget(target) {
+  return stationByUrl({ url: target && target.stationUrl, name: target && target.title, image: target && target.imageUrl });
+}
+
+/** What Vibo is playing, as a station, or null when it isn't a station. */
+function currentStation() {
+  var t = api && typeof api.playback.getCurrentTrack === "function" ? api.playback.getCurrentTrack() : null;
+  if (!t || t.is_live !== true || !isHttp(trim(t.path))) return null;
+  return stationByUrl({ url: t.path, name: t.title, image: t.image_url });
+}
+
+function updatePlaying() {
+  var next = currentStation();
+  if ((next && next.url) === (playing && playing.url)) return;
+  playing = next;
+  if (tab === "stations") render();
 }
 
 /** Your favorites and recent stations as the directory has them now: logo,
@@ -649,10 +697,14 @@ async function refreshSaved() {
       var f = s.uuid && fresh[s.uuid];
       if (!f) return s;
       // A name the user typed when adding the station stays theirs.
-      return s.ownName ? withFields(f, { name: s.name, ownName: true }) : f;
+      if (s.ownName) f = withFields(f, { name: s.name, ownName: true });
+      // A moved address is kept: a queue entry may still play the old one.
+      var former = stationUrls(s).filter(function (u) { return u !== f.url; }).slice(0, MAX_FORMER_URLS);
+      return former.length ? withFields(f, { formerUrls: former }) : f;
     });
   };
   favorites = update(favorites);
+  registerMenu();
   recents = update(recents);
   save("favorites", favorites.map(kept));
   save("recents", recents.map(kept));
@@ -809,6 +861,7 @@ function addStationForm() {
 
 function homeTab() {
   var out = [];
+  if (playing) out.push({ type: "section", title: "Now playing", children: [stationList([playing])] });
   var addButton = { label: "Add a station\u2026", action: "open-add" };
   if (favorites.length) {
     out.push({ type: "section", title: "Favorites", children: [stationList(favorites), { type: "toolbar", buttons: [addButton] }] });
@@ -1054,6 +1107,26 @@ async function activate(hostApi) {
   shelfPicks = await load("suggested", []);
 
   if (typeof api.playback.onStreamTitle === "function") unsubs.push(api.playback.onStreamTitle(onStreamTitle));
+  if (typeof api.playback.onQueueChanged === "function") {
+    unsubs.push(api.playback.onQueueChanged(function () {
+      updatePlaying();
+      // A worker's getCurrentTrack is a snapshot pushed every 250ms, so it can
+      // still name the previous entry when the change arrives: look again.
+      setTimeout(updatePlaying, 400);
+    }));
+  }
+  if (api.contextMenu && typeof api.contextMenu.onAction === "function") {
+    api.contextMenu.onAction(MENU_ADD, function (target) {
+      var station = stationFromTarget(target);
+      if (station) setFavorite(station, true);
+    });
+    api.contextMenu.onAction(MENU_REMOVE, function (target) {
+      var station = stationFromTarget(target);
+      if (station) setFavorite(station, false);
+    });
+  }
+  registerMenu();
+  playing = currentStation();
 
   unsubs.push(api.home.onFetchShelf("favorites", async function (limit) {
     var list = favorites;

@@ -10,10 +10,10 @@ const row = (n, extra) => ({
 });
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)); };
 
-async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", tags = null } = {}) {
+async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", tags = null, current = null } = {}) {
   const P = loadPlugin();
   const kv = new Map(Object.entries(seed));
-  const h = { kv, handlers: {}, calls: [], urls: [], notices: [], view: null, shelf: null, query: null, title: null };
+  const h = { kv, handlers: {}, calls: [], urls: [], notices: [], view: null, shelf: null, query: null, title: null, current, menu: {}, menuActions: {}, queueChanged: null };
   const api = {
     appVersion,
     library: tags ? { getTags: async () => tags } : undefined,
@@ -30,6 +30,12 @@ async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", ta
     playback: {
       playTracks: (tracks, i, ctx) => h.calls.push({ tracks, i, ctx }),
       onStreamTitle: (fn) => { h.title = fn; return () => { h.title = null; }; },
+      getCurrentTrack: () => h.current,
+      onQueueChanged: (fn) => { h.queueChanged = fn; return () => { h.queueChanged = null; }; },
+    },
+    contextMenu: {
+      registerItem: (item) => { h.menu[item.id] = item; return () => { delete h.menu[item.id]; }; },
+      onAction: (id, fn) => { h.menuActions[id] = fn; },
     },
     home: { onFetchShelf: (_id, fn) => { h.shelf = fn; return () => {}; } },
     search: { onQuery: (_id, fn) => { h.query = fn; return () => {}; } },
@@ -418,4 +424,73 @@ test("with no favorites, the Home shelf offers suggestions, and keeps them for t
   // A favorite takes the shelf back.
   await h.act("favorite", { itemId: "uuid-5" });
   assert.deepEqual((await h.shelf(20)).items.map((i) => i.id), ["uuid-5"]);
+});
+
+// Starring the station that is playing, from Vibo's menus and from Home.
+
+const stationTrack = (url, title = "Groove") => ({ key: "q:1", path: url, title, is_live: true, image_url: null });
+/** The station items Vibo would show on a station playing `url`. */
+const menuFor = (h, url) => Object.values(h.menu).filter((m) => {
+  const f = m.stationFilter || {};
+  return m.targets.includes("station") && (!f.only || f.only.includes(url)) && !(f.except || []).includes(url);
+}).map((m) => m.label);
+
+test("Vibo's menu on a station offers Add or Remove, and follows the favorites", async () => {
+  const fav = { id: "uuid-1", uuid: null, name: "Kept", url: "https://s.example/1", image: null, country: null, tags: [], codec: null, bitrate: null };
+  const h = await start({ seed: { favorites: [fav] } });
+  assert.deepEqual(menuFor(h, "https://s.example/1"), ["Remove from favorites"]);
+  assert.deepEqual(menuFor(h, "https://other/2"), ["Add to favorites"]);
+
+  h.menuActions["menu-favorite"]({ kind: "station", title: "Other", stationUrl: "https://other/2" });
+  await flush();
+  assert.deepEqual(h.kv.get("favorites").map((s) => s.url), ["https://s.example/1", "https://other/2"]);
+  assert.equal(h.kv.get("favorites")[1].name, "Other");
+  assert.deepEqual(menuFor(h, "https://other/2"), ["Remove from favorites"]);
+
+  h.menuActions["menu-unfavorite"]({ kind: "station", title: "Kept", stationUrl: "https://s.example/1" });
+  await flush();
+  assert.deepEqual(h.kv.get("favorites").map((s) => s.url), ["https://other/2"]);
+  assert.deepEqual(menuFor(h, "https://s.example/1"), ["Add to favorites"]);
+});
+
+test("a favorite the directory moved is still a favorite at its old address", async () => {
+  const fav = { id: "uuid-1", uuid: "uuid-1", name: "Station 1", url: "https://old/1", image: null, country: null, tags: [], codec: null, bitrate: null };
+  const h = await start({
+    seed: { favorites: [fav] },
+    respond: (u) => (u.includes("/stations/byuuid?uuids=uuid-1") ? [row(1)] : []),
+  });
+  await flush();
+  assert.equal(h.kv.get("favorites")[0].url, "https://s.example/1");
+  assert.deepEqual(h.kv.get("favorites")[0].formerUrls, ["https://old/1"]);
+  assert.deepEqual(menuFor(h, "https://old/1"), ["Remove from favorites"]);
+  // Adding it again from an old queue entry doesn't make a second copy.
+  h.menuActions["menu-favorite"]({ kind: "station", title: "Station 1", stationUrl: "https://old/1" });
+  await flush();
+  assert.equal(h.kv.get("favorites").length, 1);
+});
+
+test("Home shows the station that is playing first, with its star", async () => {
+  const h = await start({ current: stationTrack("https://s.example/9", "Groove Salad") });
+  const sections = findAll(h.view, "section");
+  assert.equal(sections[0].title, "Now playing");
+  const item = find(sections[0], "track-row-list").items[0];
+  assert.equal(item.title, "Groove Salad");
+  assert.deepEqual(item.actions.slice(0, 2), ["play-station", "favorite"]);
+
+  await h.act("favorite", { itemId: item.id });
+  assert.deepEqual(h.kv.get("favorites").map((s) => s.url), ["https://s.example/9"]);
+  assert.deepEqual(find(findAll(h.view, "section")[0], "track-row-list").items[0].actions.slice(0, 2), ["play-station", "unfavorite"]);
+});
+
+test("the Now playing row follows the queue, and a song is no station", async () => {
+  const h = await start({ current: { key: "q:1", path: "file:///a.flac", title: "Song", is_live: false } });
+  assert.notEqual(findAll(h.view, "section")[0].title, "Now playing");
+  h.current = stationTrack("https://s.example/9");
+  h.queueChanged();
+  await flush();
+  assert.equal(findAll(h.view, "section")[0].title, "Now playing");
+  h.current = null;
+  h.queueChanged();
+  await flush();
+  assert.notEqual(findAll(h.view, "section")[0].title, "Now playing");
 });
