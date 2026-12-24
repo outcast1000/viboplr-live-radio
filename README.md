@@ -8,13 +8,15 @@
   when you picked one in Discover). Each station shows how many people started
   it through Radio Browser today, and says so when its stream has stopped
   working.
-- **On air**: every station row starts with the song it is playing now, when
-  it is a song — from the [Viboplr Radio service](https://radio.viboplr.com)
-  for directory stations, from the stream itself for the one you're listening to.
-- **Search by what stations play**: in Discover, by a song or an artist on air
-  now or played in the last 7 days; in Cmd/Ctrl+K, as **Radio airplay**. Covers
-  about 500 of the directory's most played stations (and, for "now", ones people
-  listened to in the last minutes).
+- **On air**: what the about 500 most played directory stations are playing
+  right now, filtered as you type by song, artist or station name, by genre,
+  and sorted by when the song started, the station's popularity or its name.
+  A song or an artist also lists the stations that played it in the last 7
+  days. Every other station row also starts with the song it is playing now —
+  from the [Viboplr Radio service](https://radio.viboplr.com) for directory
+  stations, from the stream itself for the one you're listening to.
+- **Radio airplay** in Cmd/Ctrl+K: type a song or an artist and get the
+  stations playing it now, then the ones that played it lately.
 - **What it played**: a station's playlist over the last 7 days, newest first,
   each song playable by name. From the ♫ button on a station, or right-click a
   station in Vibo's queue or player bar. Kept for the stations the radio service
@@ -34,7 +36,7 @@
 - **AI assistants** (Vibo's AI control: Claude over MCP, or the in-app
   assistant) can find stations, list yours, suggest some, read the songs
   heard, and — with **Plugin actions** allowed — play a station or change your
-  favorites. Tools: `find_stations`, `find_stations_playing`, `station_playlist`, `list_stations`,
+  favorites. Tools: `find_stations`, `find_stations_playing`, `on_air_now`, `station_playlist`, `list_stations`,
   `suggest_stations`, `songs_heard` (read-only), `play_station`, `set_favorite`.
 
 Requires Vibo **1.0.128** or newer (live stations in the queue:
@@ -54,7 +56,8 @@ address you add is looked up there to find the station. Requests say they come f
 What stations are playing comes from the Viboplr Radio service
 (`radio.viboplr.com`, [source](https://github.com/outcast1000/viboplr-radio-api)).
 It is sent the directory ids of the stations on screen, at most every two
-minutes and only while you use the radio, the id of a station whose
+minutes and only while you use the radio (the On air tab asks for its whole
+list, which names nothing of yours), the id of a station whose
 playlist you open, and the song or artist you search for by airplay. Nothing from your library is sent to it. The station itself is played straight from its own server. The list
 of songs heard stays on this computer.
 

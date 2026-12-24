@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0
+
+- **On air**, a new tab: what the about 500 most played stations are playing right now, every one whose stream names a song, the song that started last first. Type to filter by song, artist or station name as you go; narrow it by genre (the menu counts the stations in each) or sort by most played station or by name. Kept current every couple of minutes while you look at it.
+- Typing a song or an artist there also lists the stations that **played it this week**, below the ones playing it now.
+- **Discover** is back to finding stations by name, genre and country. The song and artist search moved to On air, and a name search offers **Find stations playing "…"** for when what you typed was a song.
+- AI assistants get **on_air_now**.
+
 ## 0.6.0
 
 - **What it played**: a station's playlist, the songs it played in the last 7 days, newest first, with times and **Show more** to go back further. Play any of the songs (or several) and Vibo finds them in your library or your streaming plugins, like the songs you heard. **Play station** and **Refresh** are at the top, with what is on air now.
