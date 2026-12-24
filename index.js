@@ -13,7 +13,7 @@ var DEFAULT_SERVER = "de1.api.radio-browser.info";
 var SERVER_LIST_URL = "https://all.api.radio-browser.info/json/servers";
 // Radio Browser asks every client for "AppName/version". scripts/bump.sh keeps
 // VERSION in step with manifest.json, and a test checks it.
-var VERSION = "0.5.0";
+var VERSION = "0.6.0";
 var USER_AGENT = "Vibo-LiveRadio/" + VERSION;
 var TIMEOUT_MS = 12000;
 var PAGE = 60;
@@ -73,6 +73,9 @@ var ON_AIR_IDLE_MS = 15 * 60 * 1000;
 // API's slowest scheduled check is every 10 minutes.
 var ON_AIR_FRESH_MS = 20 * 60 * 1000;
 var SONG_SEARCH_LIMIT = 100;
+// A station's playlist (what it played), a page at a time; the API keeps 7
+// days of it for the stations it follows.
+var PLAYLIST_PAGE = 50;
 var SONG_SEARCH_SHOWN = 40;
 
 // What Discover's search box looks in.
@@ -536,6 +539,12 @@ var usedAt = 0;
 // The playing station's own word on what it plays (its stream titles), which
 // is newer than anything the API knows: { url, song }.
 var streamNow = null;
+// The station whose playlist is open, drawn over the tab it was opened from
+// (any tab closes it). `before` is where the next page starts; `followed` is
+// false for a station the radio service keeps no history for, which then
+// shows only what is on air (`now`).
+var playlist = { station: null, plays: [], more: false, before: null, loading: false, error: null, followed: true, now: null, seq: 0 };
+var MENU_PLAYLIST = "menu-playlist";
 
 function save(key, value) {
   api.storage.set(key, value).catch(function (e) { console.error("Failed to save " + key + ":", e); });
@@ -863,6 +872,72 @@ async function stationsPlaying(kind, query) {
   return matches.filter(function (m) { return listed[m.uuid]; }).map(function (m) { return withFields(listed[m.uuid], { match: m.match }); });
 }
 
+/** A page of what a station played, newest first: `{ followed, plays, more,
+ *  before }`, `plays` being `{ artist, title, at }` songs, `before` where the
+ *  next page starts. */
+async function stationHistory(uuid, before, limit) {
+  var answer = await radio("/json/stations/" + encodeURIComponent(uuid) + "/history?limit=" + limit
+    + (before ? "&before=" + encodeURIComponent(before) : ""));
+  var rows = answer && Array.isArray(answer.plays) ? answer.plays : [];
+  return {
+    followed: !(answer && answer.monitored === false),
+    plays: rows.map(function (p) { return apiSong(p, 0, false); }).filter(Boolean),
+    more: rows.length === limit,
+    before: rows.length ? trim(rows[rows.length - 1].started_at) || null : null
+  };
+}
+
+/** What a station is on now, asking the radio service to check its stream
+ *  when nobody did lately (it allows a few such checks a minute). */
+async function stationNow(uuid) {
+  var answer = await radio("/json/stations/" + encodeURIComponent(uuid) + "/now");
+  return apiSong(answer && answer.now, Date.now(), false);
+}
+
+function openPlaylist(station) {
+  playlist = { station: station, plays: [], more: false, before: null, loading: false, error: null, followed: true, now: null, seq: playlist.seq + 1 };
+  confirmClear = false;
+  if (station.uuid) loadPlaylist(false); else render();
+}
+
+function closePlaylist() {
+  playlist.seq++;
+  playlist.station = null;
+}
+
+async function loadPlaylist(append) {
+  var station = playlist.station;
+  if (!station || !station.uuid || playlist.loading && append) return;
+  var seq = ++playlist.seq;
+  playlist.loading = true;
+  playlist.error = null;
+  if (!append) { playlist.plays = []; playlist.more = false; playlist.before = null; playlist.now = null; }
+  render();
+  try {
+    var page = await stationHistory(station.uuid, append ? playlist.before : null, PLAYLIST_PAGE);
+    if (seq !== playlist.seq) return;
+    playlist.followed = page.followed;
+    playlist.plays = append ? playlist.plays.concat(page.plays) : page.plays;
+    playlist.more = page.more;
+    playlist.before = page.before;
+    if (!append && !page.followed) {
+      try {
+        var now = await stationNow(station.uuid);
+        if (seq !== playlist.seq) return;
+        playlist.now = now;
+      } catch (e) {
+        console.error("Couldn't ask what the station is playing:", e);
+      }
+    }
+  } catch (e) {
+    if (seq !== playlist.seq) return;
+    console.error("Couldn't load what the station played:", e);
+    playlist.error = radioError(e);
+  }
+  playlist.loading = false;
+  render();
+}
+
 // ---------------------------------------------------------------------------
 // Stations
 // ---------------------------------------------------------------------------
@@ -1018,6 +1093,20 @@ function registerMenu() {
   var urls = favorites.reduce(function (all, s) { return all.concat(stationUrls(s)); }, []);
   api.contextMenu.registerItem({ id: MENU_ADD, label: "Add to favorites", targets: ["station"], stationFilter: { except: urls } });
   api.contextMenu.registerItem({ id: MENU_REMOVE, label: "Remove from favorites", targets: ["station"], stationFilter: { only: urls } });
+  api.contextMenu.registerItem({ id: MENU_PLAYLIST, label: "What it played", targets: ["station"] });
+}
+
+/** Open a station's playlist from outside the view (a menu in Vibo's queue
+ *  or player bar), first finding its directory id when it has none here. */
+async function showPlaylistOf(station) {
+  if (!station) return;
+  if (!station.uuid) {
+    var listed = await listedAt(stationUrls(station));
+    if (listed) station = withFields(listed, { url: station.url });
+  }
+  if (!api) return;
+  openPlaylist(station);
+  if (api.ui && typeof api.ui.navigateToView === "function") api.ui.navigateToView(VIEW);
 }
 
 /** The station a menu target names: one known here, else one made from it. */
@@ -1108,6 +1197,7 @@ async function listedAt(urls) {
 
 function showSimilar(station) {
   if (!station.tags || !station.tags.length) return;
+  closePlaylist();
   filters.similar = { id: station.id, name: station.name, tags: station.tags.slice(0, 2) };
   filters.by = "name";
   filters.query = "";
@@ -1192,6 +1282,7 @@ function stationRow(station, showMatch) {
     isLive: true,
     action: "play-station",
     actions: ["play-station", isFavorite(station) ? "unfavorite" : "favorite"]
+      .concat(station.uuid ? ["playlist"] : [])
       .concat(station.tags && station.tags.length ? ["similar"] : [])
   };
 }
@@ -1207,6 +1298,7 @@ function stationList(stations, showMatch) {
       { id: "play-station", label: "Play", icon: "▶" },
       { id: "favorite", label: "Add to favorites", icon: "☆" },
       { id: "unfavorite", label: "Remove from favorites", icon: "★" },
+      { id: "playlist", label: "What it played", icon: "♫" },
       { id: "similar", label: "More like this", icon: "≈" }
     ]
   };
@@ -1373,6 +1465,68 @@ function escapeHtml(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+/** The open station's playlist: what it played, newest first. */
+function playlistBody() {
+  var s = playlist.station;
+  var now = Date.now();
+  var song = s.uuid ? onAirFor(s, now) || playlist.now : null;
+  var out = [{
+    type: "toolbar",
+    title: "What " + s.name + " played",
+    status: song ? "On air now: " + formatSong(song) : null,
+    buttons: [
+      { label: "Back", action: "close-playlist" },
+      { label: "Play station", action: "play-station", data: { url: s.url, name: s.name, image: s.image } }
+    ].concat(s.uuid ? [{ label: "Refresh", action: "refresh-playlist" }] : [])
+  }];
+  if (!s.uuid) {
+    out.push({ type: "text", content: "<p>This station isn't in the Radio Browser directory, so the radio service doesn't know what it plays.</p>" });
+    return out;
+  }
+  if (playlist.plays.length) {
+    out.push({
+      type: "track-row-list",
+      // A song, not the station's recording of it: played by name, like Songs heard.
+      items: playlist.plays.map(function (p, i) {
+        return {
+          id: "played:" + i,
+          title: p.title,
+          subtitle: p.artist + " \u00b7 " + (p.at ? formatWhen(p.at, now) : ""),
+          artistName: p.artist,
+          kind: "audio",
+          action: "play-played"
+        };
+      }),
+      selectable: true,
+      artwork: "cached",
+      actions: [{ id: "play-played", label: "Play this song", icon: "▶" }]
+    });
+  }
+  if (playlist.error) {
+    out.push({ type: "toolbar", buttons: [{ label: "Try again", action: "refresh-playlist" }], status: playlist.error, statusVariant: "error" });
+  } else if (playlist.loading) {
+    out.push({ type: "loading", message: "Loading what it played\u2026" });
+  } else if (!playlist.followed) {
+    out.push({ type: "text", content: "<p>The radio service doesn't follow this station all the time, so it keeps no list of what it played"
+      + (song ? "; only what is on air now." : ", and the station isn't saying what it is playing.") + "</p>" });
+  } else if (!playlist.plays.length) {
+    out.push({ type: "text", content: "<p>The station didn't name any song in the last 7 days.</p>" });
+  } else if (playlist.more) {
+    out.push({ type: "button", label: "Show more", action: "more-playlist", variant: "secondary" });
+  } else {
+    out.push({ type: "text", content: "<p><i>That's everything from the last 7 days.</i></p>" });
+  }
+  return out;
+}
+
+/** The songs in the open playlist that a list action names. */
+function playedSongs(data) {
+  var ids = rowIds(data);
+  return playlist.plays.filter(function (p, i) { return ids.indexOf("played:" + i) >= 0; }).map(function (p) {
+    return { title: p.title, artist_name: p.artist, kind: "audio" };
+  });
+}
+
 function heardTab() {
   if (!heard.length) {
     return [{ type: "text", content: "<p>Songs your stations play are listed here, when the station says what it is playing.</p>" }];
@@ -1404,7 +1558,7 @@ function heardTab() {
 
 function render() {
   if (!api) return;
-  var body = tab === "discover" ? discoverTab() : tab === "heard" ? heardTab() : homeTab();
+  var body = playlist.station ? playlistBody() : tab === "discover" ? discoverTab() : tab === "heard" ? heardTab() : homeTab();
   api.ui.setViewData(VIEW, column([
     {
       type: "tabs",
@@ -1416,10 +1570,11 @@ function render() {
       activeTab: tab,
       action: "set-tab"
     }
-  ].concat(body)), { scrollKey: tab });
+  ].concat(body)), { scrollKey: playlist.station ? "playlist:" + playlist.station.id : tab });
 }
 
 function openTab(next) {
+  closePlaylist();
   tab = next;
   confirmClear = false;
   render();
@@ -1488,6 +1643,7 @@ function registerActions() {
     filters.query = "";
     filters.similar = null;
     filters.by = "name";
+    closePlaylist();
     tab = "discover";
     confirmClear = false;
     search(false);
@@ -1508,6 +1664,14 @@ function registerActions() {
     if (by === "name") loadCountries();
   });
   on("similar", withStation(showSimilar));
+  on("playlist", withStation(openPlaylist));
+  on("close-playlist", function () { closePlaylist(); render(); });
+  on("refresh-playlist", function () { loadPlaylist(false); });
+  on("more-playlist", function () { loadPlaylist(true); });
+  on("play-played", function (d) {
+    var songs = playedSongs(d);
+    if (songs.length) api.playback.playTracks(songs, 0);
+  });
   on("set-country", function (d) {
     filters.country = trim(d && d.value);
     save("country", filters.country);
@@ -1690,6 +1854,40 @@ async function findStationsPlayingTool(args) {
   };
 }
 
+async function stationPlaylistTool(args) {
+  args = args || {};
+  var station = toolStation(args);
+  if (!station.uuid) {
+    var listed = await listedAt(stationUrls(station));
+    if (!listed) throw new Error("\"" + station.name + "\" isn't in the Radio Browser directory, so its playlist isn't known.");
+    station = withFields(listed, { url: station.url });
+  }
+  var before = trim(args.before);
+  if (before && isNaN(Date.parse(before))) throw new Error("before is an ISO 8601 time, from a previous answer's nextBefore.");
+  used();
+  var page = await stationHistory(station.uuid, before || null, toolLimit(args.limit));
+  remember([station]);
+  var out = {
+    station: stationForAssistant(station),
+    followed: page.followed,
+    plays: page.plays.map(function (p) {
+      return { artistName: p.artist, title: p.title, playedAt: p.at ? new Date(p.at).toISOString() : null };
+    }),
+    more: page.more
+  };
+  if (page.more && page.before) out.nextBefore = page.before;
+  if (!page.followed) {
+    out.note = "The radio service keeps no history for this station; onAirNow is all it knows.";
+    try {
+      var now = await stationNow(station.uuid);
+      if (now) out.onAirNow = { artistName: now.artist, title: now.title };
+    } catch (e) {
+      console.error("Couldn't ask what the station is playing for the assistant:", e);
+    }
+  }
+  return out;
+}
+
 function songsHeardTool(args) {
   args = args || {};
   var limit = toolLimit(args.limit);
@@ -1737,6 +1935,7 @@ function registerTools() {
     list_stations: listStationsTool,
     suggest_stations: suggestStationsTool,
     find_stations_playing: findStationsPlayingTool,
+    station_playlist: stationPlaylistTool,
     songs_heard: songsHeardTool,
     play_station: playStationTool,
     set_favorite: setFavoriteTool
@@ -1798,6 +1997,12 @@ async function activate(hostApi) {
     api.contextMenu.onAction(MENU_REMOVE, function (target) {
       var station = stationFromTarget(target);
       if (station) setFavorite(station, false);
+    });
+    api.contextMenu.onAction(MENU_PLAYLIST, function (target) {
+      used();
+      showPlaylistOf(stationFromTarget(target)).catch(function (e) {
+        console.error("Couldn't open what the station played:", e);
+      });
     });
   }
   registerMenu();

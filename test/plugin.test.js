@@ -35,11 +35,11 @@ function fakeSaved(initial = {}) {
 async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", tags = null, current = null, saved = null } = {}) {
   const P = loadPlugin();
   const kv = new Map(Object.entries(seed));
-  const h = { kv, handlers: {}, calls: [], urls: [], notices: [], view: null, shelf: null, query: null, title: null, current, menu: {}, menuActions: {}, queueChanged: null, tools: {}, queries: {} };
+  const h = { kv, handlers: {}, calls: [], urls: [], notices: [], view: null, shelf: null, query: null, title: null, current, menu: {}, menuActions: {}, queueChanged: null, tools: {}, queries: {}, navigated: [] };
   const api = {
     appVersion,
     library: tags ? { getTags: async () => tags } : undefined,
-    ui: { setViewData: (_id, v) => { h.view = v; }, onAction: (id, fn) => { h.handlers[id] = fn; }, showNotification: (m) => h.notices.push(m) },
+    ui: { navigateToView: (id) => { h.navigated.push(id); }, setViewData: (_id, v) => { h.view = v; }, onAction: (id, fn) => { h.handlers[id] = fn; }, showNotification: (m) => h.notices.push(m) },
     storage: { get: async (k) => kv.get(k) ?? null, set: async (k, v) => { kv.set(k, v); } },
     network: {
       fetch: async (url) => {
@@ -454,10 +454,12 @@ test("with no favorites, the Home shelf offers suggestions, and keeps them for t
 
 const stationTrack = (url, title = "Groove") => ({ key: "q:1", path: url, title, is_live: true, image_url: null });
 /** The station items Vibo would show on a station playing `url`. */
-const menuFor = (h, url) => Object.values(h.menu).filter((m) => {
+const allMenuFor = (h, url) => Object.values(h.menu).filter((m) => {
   const f = m.stationFilter || {};
   return m.targets.includes("station") && (!f.only || f.only.includes(url)) && !(f.except || []).includes(url);
 }).map((m) => m.label);
+/** …of them, the Add / Remove from favorites one. */
+const menuFor = (h, url) => allMenuFor(h, url).filter((l) => /favorites/.test(l));
 
 test("Vibo's menu on a station offers Add or Remove, and follows the favorites", async () => {
   const fav = { id: "uuid-1", uuid: null, name: "Kept", url: "https://s.example/1", image: null, country: null, tags: [], codec: null, bitrate: null };
@@ -868,4 +870,105 @@ test("manifest: the airplay provider and the new tool are declared", () => {
   assert.ok(manifest.permissions.includes("network:radio.viboplr.com"));
   assert.ok(manifest.contributes.searchProviders.some((p) => p.id === "airplay"));
   assert.ok(manifest.contributes.assistant.tools.some((t) => t.name === "find_stations_playing" && t.readOnly));
+});
+
+// ---------------------------------------------------------------------------
+// A station's playlist (what it played)
+// ---------------------------------------------------------------------------
+
+const play = (artist, title, startedAt) => ({ artist, title, is_song: true, raw: artist + " - " + title, started_at: startedAt });
+
+test("What it played: a station's songs newest first, a page at a time, playable by name", async () => {
+  const page1 = Array.from({ length: 50 }, (_, i) => play("A" + i, "T" + i, new Date(Date.UTC(2026, 11, 24, 12, 59 - i)).toISOString()));
+  const h = await start({
+    seed: { favorites: [{ id: "uuid-1", uuid: "uuid-1", name: "Station 1", url: "https://s.example/1", tags: [] }] },
+    respond: (u) => {
+      if (u.includes("/history") && u.includes("before=")) return { monitored: true, plays: [play("Old", "Song", "2026-12-24T11:00:00Z")] };
+      if (u.includes("/history")) return { monitored: true, plays: page1 };
+      return [];
+    },
+  });
+  await flush();
+  assert.ok(h.list().items[0].actions.includes("playlist"));
+  await h.act("playlist", { itemId: "uuid-1" });
+  assert.ok(h.urls.includes("https://radio.viboplr.com/json/stations/uuid-1/history?limit=50"));
+  assert.equal(find(h.view, "toolbar").title, "What Station 1 played");
+  assert.equal(h.list().items.length, 50);
+  assert.equal(h.list().items[0].title, "T0");
+  await h.act("more-playlist");
+  assert.ok(h.urls.some((u) => u.endsWith("/history?limit=50&before=" + encodeURIComponent(page1[49].started_at))));
+  assert.equal(h.list().items.length, 51);
+  assert.match(JSON.stringify(h.view), /everything from the last 7 days/);
+  await h.act("play-played", { selectedIds: ["played:1", "played:50"] });
+  assert.deepEqual(h.calls[0].tracks, [{ title: "T1", artist_name: "A1", kind: "audio" }, { title: "Song", artist_name: "Old", kind: "audio" }]);
+  // "Play station" plays the station itself.
+  await h.act("play-station", { url: "https://s.example/1", name: "Station 1" });
+  assert.equal(h.calls[1].tracks[0].is_live, true);
+  // Back, or any tab, closes it.
+  await h.act("close-playlist");
+  assert.equal(find(h.view, "tabs").activeTab, "stations");
+  assert.ok(!JSON.stringify(h.view).includes("What Station 1 played"));
+});
+
+test("What it played: a station the service doesn't follow shows what's on air, one it can't know says so", async () => {
+  const h = await start({
+    respond: (u) => {
+      if (u.includes("/history")) return { monitored: false, plays: [] };
+      if (u.endsWith("/json/stations/uuid-9/now")) return { stationuuid: "uuid-9", now: { artist: "Live", title: "Now", is_song: true, checked_at: new Date().toISOString() } };
+      if (u.includes("/stations/search")) return [row(9)];
+      return [];
+    },
+  });
+  await h.act("set-tab", { tabId: "discover" });
+  await h.act("playlist", { itemId: "uuid-9" });
+  assert.equal(find(h.view, "toolbar").status, "On air now: Live \u2013 Now");
+  assert.match(JSON.stringify(h.view), /doesn't follow this station/);
+  await h.act("set-tab", { tabId: "discover" });
+  assert.ok(!JSON.stringify(h.view).includes("doesn't follow"), "a tab closes the playlist");
+  // A station of your own, not in the directory: nothing to ask.
+  const before = h.urls.length;
+  h.menuActions["menu-playlist"]({ kind: "station", title: "Mine", stationUrl: "https://mine.example/live" });
+  await flush();
+  assert.match(JSON.stringify(h.view), /isn't in the Radio Browser directory/);
+  assert.ok(!h.urls.slice(before).some((u) => u.includes("radio.viboplr.com")));
+});
+
+test("What it played from Vibo's menu: offered on every station, finds the station's id, opens the view", async () => {
+  const h = await start({
+    respond: (u) => {
+      if (u.includes("/stations/byurl")) return [row(4)];
+      if (u.includes("/history")) return { monitored: true, plays: [play("A", "B", "2026-12-24T10:00:00Z")] };
+      return [];
+    },
+  });
+  assert.ok(allMenuFor(h, "https://anything/1").includes("What it played"));
+  h.menuActions["menu-playlist"]({ kind: "station", title: "Station 4", stationUrl: "https://s.example/4" });
+  await flush();
+  assert.ok(h.urls.some((u) => u.includes("/stations/byurl?url=" + encodeURIComponent("https://s.example/4"))));
+  assert.ok(h.urls.includes("https://radio.viboplr.com/json/stations/uuid-4/history?limit=50"));
+  assert.equal(h.list().items[0].title, "B");
+  assert.deepEqual(h.navigated, ["radio"], "brings the Live Radio view up");
+});
+
+test("assistant: station_playlist pages back, and says when the service keeps no history", async () => {
+  const h = await start({
+    respond: (u) => {
+      if (u.includes("/history") && u.includes("uuid-1")) return { monitored: true, plays: [play("A", "One", "2026-12-24T10:02:00Z"), play("B", "Two", "2026-12-24T10:00:00Z")] };
+      if (u.includes("/history")) return { monitored: false, plays: [] };
+      if (u.endsWith("/now")) return { now: null };
+      if (u.includes("/stations/search")) return [row(1), row(2)];
+      return [];
+    },
+  });
+  await h.tools.find_stations({ query: "x" });
+  const out = await h.tools.station_playlist({ id: "uuid-1", limit: 2 });
+  assert.deepEqual(out.plays, [{ artistName: "A", title: "One", playedAt: "2026-12-24T10:02:00.000Z" }, { artistName: "B", title: "Two", playedAt: "2026-12-24T10:00:00.000Z" }]);
+  assert.equal(out.more, true);
+  assert.equal(out.nextBefore, "2026-12-24T10:00:00Z");
+  await h.tools.station_playlist({ id: "uuid-1", before: out.nextBefore });
+  assert.ok(h.urls.some((u) => u.includes("before=2026-12-24T10%3A00%3A00Z")));
+  await assert.rejects(h.tools.station_playlist({ id: "uuid-1", before: "yesterday-ish" }), /before/);
+  const other = await h.tools.station_playlist({ id: "uuid-2" });
+  assert.equal(other.followed, false);
+  assert.match(other.note, /no history/);
 });

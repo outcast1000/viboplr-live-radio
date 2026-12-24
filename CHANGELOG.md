@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- **What it played**: a station's playlist, the songs it played in the last 7 days, newest first, with times and **Show more** to go back further. Play any of the songs (or several) and Vibo finds them in your library or your streaming plugins, like the songs you heard. **Play station** and **Refresh** are at the top, with what is on air now.
+- Opened from the new ♫ button on any directory station in the view, or by right-clicking a station in Vibo's queue or player bar → **What it played**.
+- The radio service keeps playlists for about 500 of the directory's most played stations. For any other station the page says so and shows only what is on air now.
+- AI assistants get **station_playlist**.
+
 ## 0.5.0
 
 - **What's on air, on every station.** Favorites, recently played, suggestions, Discover's results, the **Live radio** shelf on Vibo's Home and the Cmd/Ctrl+K results start with the song a station is playing now ("On air: Daft Punk – One More Time"), when it is a song. The station you're listening to says what its own stream says. Kept current every two minutes while you use the radio, and not asked for at all while you don't.
