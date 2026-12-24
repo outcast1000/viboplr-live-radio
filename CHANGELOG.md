@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+
+- **What's on air, on every station.** Favorites, recently played, suggestions, Discover's results, the **Live radio** shelf on Vibo's Home and the Cmd/Ctrl+K results start with the song a station is playing now ("On air: Daft Punk – One More Time"), when it is a song. The station you're listening to says what its own stream says. Kept current every two minutes while you use the radio, and not asked for at all while you don't.
+- **Find a station by what it plays.** Discover's new **Search** menu looks for a **song or artist on air now**, or **played this week**, as well as a station's name. Each station found says what matched and when ("Played 12 min ago: ABBA – Waterloo (2 times this week)").
+- **Radio airplay** in Cmd/Ctrl+K: type a song or an artist and get the stations playing it now, then the ones that played it lately.
+- AI assistants get **find_stations_playing**, and every station they're given says what it has on air.
+- What stations play comes from the **Viboplr Radio service** (radio.viboplr.com), which watches about 500 of the directory's most played stations all the time and any other one when it is asked. It needs one more permission, `network:radio.viboplr.com`. It is sent the directory ids of the stations on screen and what you search for, nothing else. When it can't be reached, stations just don't say what's on air.
+
 ## 0.4.0
 
 - **AI assistants can use your stations.** With AI control on in Vibo, an assistant (Claude over MCP, or Vibo's own) can find stations in the directory (by name, genre, country, or like another station), see your favorites, recent stations and the one playing, get suggestions for your library's genres, and read the songs your stations played. Playing a station and adding or removing favorites change the app, so those two need **Plugin actions** switched on in Settings → AI control.

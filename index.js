@@ -13,7 +13,7 @@ var DEFAULT_SERVER = "de1.api.radio-browser.info";
 var SERVER_LIST_URL = "https://all.api.radio-browser.info/json/servers";
 // Radio Browser asks every client for "AppName/version". scripts/bump.sh keeps
 // VERSION in step with manifest.json, and a test checks it.
-var VERSION = "0.4.0";
+var VERSION = "0.5.0";
 var USER_AGENT = "Vibo-LiveRadio/" + VERSION;
 var TIMEOUT_MS = 12000;
 var PAGE = 60;
@@ -53,6 +53,33 @@ var GENRES = [
   "disco", "drum and bass", "electronic", "folk", "funk", "hip hop", "house", "indie", "jazz",
   "latin", "lounge", "metal", "news", "oldies", "pop", "punk", "reggae", "rock", "soul",
   "sports", "talk", "techno", "trance", "world music", "80s", "90s"
+];
+
+// The Viboplr Radio API (github.com/outcast1000/viboplr-radio-api) watches
+// what stations play: now playing for any station by its Radio Browser uuid,
+// and a week of history for the most played ones. Everything it gives is extra:
+// when it can't be reached, the rows just say nothing about what's on air.
+var RADIO_API = "https://radio.viboplr.com";
+var RADIO_TIMEOUT_MS = 8000;
+// "On air" is asked for in batches of 100 (the API's most), from its cache
+// only, so it never starts a check of a stream. A station is asked again
+// after ON_AIR_EVERY_MS, and only while the plugin was used in the last
+// ON_AIR_IDLE_MS: an app left in the tray asks for nothing.
+var ON_AIR_BATCH = 100;
+var ON_AIR_MAX = 300;
+var ON_AIR_EVERY_MS = 2 * 60 * 1000;
+var ON_AIR_IDLE_MS = 15 * 60 * 1000;
+// A title last confirmed longer ago than this isn't said to be on air: the
+// API's slowest scheduled check is every 10 minutes.
+var ON_AIR_FRESH_MS = 20 * 60 * 1000;
+var SONG_SEARCH_LIMIT = 100;
+var SONG_SEARCH_SHOWN = 40;
+
+// What Discover's search box looks in.
+var SEARCH_BY = [
+  { value: "name", label: "Station name" },
+  { value: "now", label: "Song or artist on air now" },
+  { value: "plays", label: "Song or artist played this week" }
 ];
 
 var ORDERS = [
@@ -104,7 +131,8 @@ function toStation(row) {
   };
 }
 
-var FRESH_FIELDS = ["listenersToday", "offline", "workedAt"];
+// `match` is what a search by song found the station playing (see songMatches).
+var FRESH_FIELDS = ["listenersToday", "offline", "workedAt", "match"];
 
 /** The station as saved in favorites / recents: without what changes daily. */
 function kept(station) {
@@ -358,6 +386,98 @@ function tasteTags(input, index, max) {
     });
 }
 
+/** A song from the radio API (`{ artist, title, is_song, checked_at | started_at }`)
+ *  as `{ artist, title, at }`, or null for a jingle, a show name, or a title
+ *  nobody confirmed for ON_AIR_FRESH_MS (when `requireFresh`). */
+function apiSong(entry, now, requireFresh) {
+  if (!entry || entry.is_song !== true) return null;
+  var artist = trim(entry.artist), title = trim(entry.title);
+  if (!artist || !title) return null;
+  var at = Date.parse(trim(entry.checked_at || entry.started_at || entry.since)) || null;
+  if (requireFresh && (!at || now - at > ON_AIR_FRESH_MS)) return null;
+  return { artist: artist, title: title, at: at };
+}
+
+/** `/json/now`'s answer as uuid → song on air now. Stations with nothing
+ *  known, or nothing that is a song, are left out. */
+function onAirIndex(rows, now) {
+  var index = {};
+  (Array.isArray(rows) ? rows : []).forEach(function (r) {
+    var uuid = trim(r && r.stationuuid);
+    var song = uuid ? apiSong(r.now, now, true) : null;
+    if (song) index[uuid] = song;
+  });
+  return index;
+}
+
+function formatSong(song) {
+  return song.artist + " \u2013 " + song.title;
+}
+
+/** "just now", "12 min ago", "3 h ago", "yesterday", "4 days ago". */
+function formatAgo(at, now) {
+  var mins = Math.floor((now - at) / 60000);
+  if (mins < 2) return "just now";
+  if (mins < 60) return mins + " min ago";
+  var hours = Math.floor(mins / 60);
+  if (hours < 24) return hours + " h ago";
+  var days = Math.floor(hours / 24);
+  return days === 1 ? "yesterday" : days + " days ago";
+}
+
+/** At least two letters or digits: what the radio API needs to search. */
+function songQueryOk(query) {
+  // Everything but spaces and ASCII punctuation counts, which keeps "Björk"
+  // and "Μάνος" (ES5 has no \p{L}).
+  return trim(query).replace(/[\s!-\/:-@\[-`{-~]/g, "").length >= 2;
+}
+
+/** `kind` is "now" (on air now) or "plays" (played this week). `q` matches the
+ *  artist and the title; every word has to. */
+function songSearchPath(kind, query, limit) {
+  return "/json/search/" + (kind === "plays" ? "plays" : "now") + "?q=" + encodeURIComponent(trim(query)) + "&limit=" + limit;
+}
+
+/** The stations a song search found, one per station, in the order to show:
+ *  the ones playing it now first, then the ones that played it most recently.
+ *  Each is `{ uuid, name, match }`, `match` being the song found, whether it
+ *  is on air (`onAir`), and for history how many matching plays (`plays`).
+ *  Either answer may be null. */
+function songMatches(nowAnswer, playsAnswer, now) {
+  var out = [];
+  var byUuid = {};
+  var stations = nowAnswer && Array.isArray(nowAnswer.stations) ? nowAnswer.stations : [];
+  stations.forEach(function (s) {
+    var uuid = trim(s && s.stationuuid);
+    var song = uuid && !byUuid[uuid] ? apiSong(s.now, now, false) : null;
+    if (!song) return;
+    byUuid[uuid] = { uuid: uuid, name: trim(s.name), match: { artist: song.artist, title: song.title, at: song.at, onAir: true, plays: 0 } };
+    out.push(byUuid[uuid]);
+  });
+  var plays = playsAnswer && Array.isArray(playsAnswer.plays) ? playsAnswer.plays : [];
+  plays.forEach(function (p) {
+    var uuid = trim(p && p.stationuuid);
+    var song = uuid ? apiSong(p, now, false) : null;
+    if (!song) return;
+    var hit = byUuid[uuid];
+    if (!hit) {
+      // Plays come newest first, so the first one seen is the latest.
+      hit = byUuid[uuid] = { uuid: uuid, name: trim(p.name), match: { artist: song.artist, title: song.title, at: song.at, onAir: false, plays: 0 } };
+      out.push(hit);
+    }
+    hit.match.plays += 1;
+  });
+  return out;
+}
+
+/** What a song search found a station playing, as its row says it. */
+function describeMatch(match, now) {
+  if (!match) return null;
+  if (match.onAir) return "On air now: " + formatSong(match);
+  var text = "Played " + (match.at ? formatAgo(match.at, now) : "this week") + ": " + formatSong(match);
+  return match.plays > 1 ? text + " (" + match.plays + " times this week)" : text;
+}
+
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
@@ -375,7 +495,9 @@ var countries = [];
 var tab = "stations";
 // `similar` ({ id, name, tags }) replaces name and genre with "stations like
 // this one" until the user searches or picks a genre.
-var filters = { query: "", country: "", genre: "", order: "clickcount", similar: null };
+// `by` is what the search box looks in (SEARCH_BY): a station's name, or a
+// song on air now / played this week, which only the radio API knows.
+var filters = { query: "", country: "", genre: "", order: "clickcount", similar: null, by: "name" };
 var refreshedAt = 0;
 // `seq` outdates answers to a search the user has already changed.
 var results = { stations: [], offset: 0, more: false, loading: false, error: null, started: false, seq: 0 };
@@ -390,6 +512,8 @@ var tagIndex = null;
 var shelfPicks = [];
 // The shelf's fetch should answer within the host's 5s budget.
 var SHELF_WAIT_MS = 4000;
+// …of which "on air" may take this much.
+var SHELF_ON_AIR_WAIT_MS = 1500;
 var confirmClear = false;
 // The station Vibo is playing (a queue entry with `is_live`), or null. Shown
 // at the top of Home so it can be starred without hunting for it.
@@ -401,6 +525,17 @@ var MENU_ADD = "menu-favorite";
 var MENU_REMOVE = "menu-unfavorite";
 // Old addresses kept per station after the directory moved it.
 var MAX_FORMER_URLS = 3;
+// What stations are playing, from the radio API: uuid → { artist, title, at }.
+// `onAirAsked` is when each uuid was last asked for, so a station that just
+// came into view is asked at once and the rest every ON_AIR_EVERY_MS.
+var onAir = {};
+var onAirAsked = {};
+var pendingOnAir = null;
+var onAirTimer = null;
+var usedAt = 0;
+// The playing station's own word on what it plays (its stream titles), which
+// is newer than anything the API knows: { url, song }.
+var streamNow = null;
 
 function save(key, value) {
   api.storage.set(key, value).catch(function (e) { console.error("Failed to save " + key + ":", e); });
@@ -445,6 +580,7 @@ async function directory(path) {
 }
 
 async function search(append) {
+  if (filters.by !== "name") return searchSongs();
   var seq = ++results.seq;
   var offset = append ? results.offset : 0;
   results.loading = true;
@@ -472,6 +608,33 @@ async function search(append) {
   }
   results.loading = false;
   render();
+  refreshOnAir();
+}
+
+/** Discover's search by a song or an artist: stations playing it now, or that
+ *  played it this week. One page; the API answers at most 100 matches. */
+async function searchSongs() {
+  var seq = ++results.seq;
+  results.started = true;
+  results.error = null;
+  results.stations = [];
+  results.more = false;
+  results.offset = 0;
+  results.loading = songQueryOk(filters.query);
+  render();
+  if (!results.loading) return;
+  try {
+    var found = await stationsPlaying(filters.by, filters.query);
+    if (seq !== results.seq) return;
+    results.stations = found;
+  } catch (e) {
+    if (seq !== results.seq) return;
+    console.error("Song search failed:", e);
+    results.error = radioError(e);
+  }
+  results.loading = false;
+  render();
+  refreshOnAir();
 }
 
 async function loadCountries() {
@@ -569,6 +732,7 @@ async function fetchSuggestions() {
     suggest.at = now;
     shelfPicks = pickSuggestions(MAX_SHELF);
     save("suggested", shelfPicks.map(kept));
+    refreshOnAir();
   } catch (e) {
     if (seq !== suggest.seq) return;
     console.error("Couldn't load suggested stations:", e);
@@ -576,6 +740,127 @@ async function fetchSuggestions() {
   }
   suggest.loading = false;
   render();
+}
+
+// ---------------------------------------------------------------------------
+// The radio API: what stations play
+// ---------------------------------------------------------------------------
+
+/** A timer that doesn't keep a test run (Node) alive; plain in a worker. */
+function later(fn, ms) {
+  var t = setTimeout(fn, ms);
+  if (t && typeof t.unref === "function") t.unref();
+  return t;
+}
+
+async function radio(path) {
+  var res = await api.network.fetch(RADIO_API + path, { headers: { "User-Agent": USER_AGENT }, timeoutMs: RADIO_TIMEOUT_MS });
+  if (res.status < 200 || res.status >= 300) {
+    var e = new Error("The radio service answered " + res.status);
+    e.busy = res.status === 429;
+    throw e;
+  }
+  return res.json();
+}
+
+function radioError(e) {
+  return e && e.busy ? "The radio service is busy. Try again in a minute." : "Couldn't reach the radio service. Check your connection and try again.";
+}
+
+/** The stations whose rows may be on screen, the ones that matter most first. */
+function onAirStations() {
+  return favorites.concat(playing ? [playing] : [], recents, results.stations, suggested(), shelfPicks, offered);
+}
+
+/** The plugin is being used: keep "on air" current for ON_AIR_IDLE_MS. */
+function used() {
+  usedAt = Date.now();
+  if (!onAirTimer && api) scheduleOnAir();
+}
+
+function scheduleOnAir() {
+  onAirTimer = later(function () {
+    onAirTimer = null;
+    if (!api || Date.now() - usedAt > ON_AIR_IDLE_MS) return;
+    refreshOnAir();
+    scheduleOnAir();
+  }, ON_AIR_EVERY_MS);
+}
+
+/** Ask what the stations on screen are playing: the ones not asked for in
+ *  ON_AIR_EVERY_MS, so a station that just appeared is asked at once. Never
+ *  rejects; a failure leaves the rows without "On air". */
+function refreshOnAir() {
+  if (pendingOnAir) return pendingOnAir;
+  pendingOnAir = fetchOnAir().then(function () { pendingOnAir = null; }, function (e) {
+    pendingOnAir = null;
+    console.error("Couldn't ask what stations are playing:", e);
+  });
+  return pendingOnAir;
+}
+
+/** refreshOnAir, waiting for it at most `ms`. */
+function onAirWithin(ms) {
+  return Promise.race([refreshOnAir(), new Promise(function (r) { later(r, ms); })]);
+}
+
+async function fetchOnAir() {
+  if (!api) return;
+  var now = Date.now();
+  var uuids = [];
+  onAirStations().forEach(function (s) {
+    if (s.uuid && uuids.indexOf(s.uuid) < 0 && !(now - (onAirAsked[s.uuid] || 0) < ON_AIR_EVERY_MS)) uuids.push(s.uuid);
+  });
+  uuids = uuids.slice(0, ON_AIR_MAX);
+  if (!uuids.length) return;
+  // Marked before asking, so a failure waits ON_AIR_EVERY_MS like an answer.
+  uuids.forEach(function (u) { onAirAsked[u] = now; });
+  var changed = false;
+  for (var i = 0; i < uuids.length; i += ON_AIR_BATCH) {
+    var chunk = uuids.slice(i, i + ON_AIR_BATCH);
+    var index = onAirIndex(await radio("/json/now?uuids=" + chunk.map(encodeURIComponent).join(",")), Date.now());
+    if (!api) return;
+    chunk.forEach(function (u) {
+      var before = onAir[u], after = index[u];
+      if (!before !== !after || (before && (before.artist !== after.artist || before.title !== after.title))) changed = true;
+      if (after) onAir[u] = after; else delete onAir[u];
+    });
+  }
+  // Stations not asked for in an hour have scrolled away: forget them.
+  Object.keys(onAirAsked).forEach(function (u) {
+    if (now - onAirAsked[u] > 60 * 60 * 1000) { delete onAirAsked[u]; delete onAir[u]; }
+  });
+  if (changed) render();
+}
+
+/** The song a station is playing now, or null: its own stream titles when it
+ *  is the one playing, else the radio API's latest check. */
+function onAirFor(station, now) {
+  if (streamNow && playing && sameStation(playing)(station) && stationUrls(station).indexOf(streamNow.url) >= 0) {
+    return streamNow.song;
+  }
+  var song = station.uuid ? onAir[station.uuid] : null;
+  return song && song.at && now - song.at <= ON_AIR_FRESH_MS ? song : null;
+}
+
+/** Stations by a song or artist they play: on air now (`kind` "now"), played
+ *  this week ("plays"), or both ("both", the ones on air first), as stations
+ *  from the directory carrying the `match`. One request per kind to the radio
+ *  API, one to the directory. */
+async function stationsPlaying(kind, query) {
+  var ask = function (k) {
+    return radio(songSearchPath(k, query, SONG_SEARCH_LIMIT)).then(function (a) { return { answer: a }; }, function (e) { return { error: e }; });
+  };
+  var got = await Promise.all([kind === "plays" ? { answer: null } : ask("now"), kind === "now" ? { answer: null } : ask("plays")]);
+  var failed = got.filter(function (g) { return g.error; });
+  if (failed.length === got.length || (failed.length && kind !== "both")) throw failed[0].error;
+  failed.forEach(function (g) { console.error("A song search half failed:", g.error); });
+  var matches = songMatches(got[0].answer, got[1].answer, Date.now()).slice(0, SONG_SEARCH_SHOWN);
+  if (!matches.length) return [];
+  var listed = {};
+  toStations(await directory("/json/stations/byuuid?uuids=" + matches.map(function (m) { return encodeURIComponent(m.uuid); }).join(",")))
+    .forEach(function (s) { listed[s.uuid] = s; });
+  return matches.filter(function (m) { return listed[m.uuid]; }).map(function (m) { return withFields(listed[m.uuid], { match: m.match }); });
 }
 
 // ---------------------------------------------------------------------------
@@ -824,6 +1109,7 @@ async function listedAt(urls) {
 function showSimilar(station) {
   if (!station.tags || !station.tags.length) return;
   filters.similar = { id: station.id, name: station.name, tags: station.tags.slice(0, 2) };
+  filters.by = "name";
   filters.query = "";
   filters.genre = "";
   tab = "discover";
@@ -884,11 +1170,22 @@ async function addOwn() {
 // View
 // ---------------------------------------------------------------------------
 
-function stationRow(station) {
+/** A station's subtitle: what it plays first — the song a search found
+ *  (`showMatch`), else what is on air — then what `describe` says. */
+function subtitle(station, showMatch) {
+  var now = Date.now();
+  var song = showMatch && station.match ? null : onAirFor(station, now);
+  var lead = showMatch && station.match ? describeMatch(station.match, now) : song ? "On air: " + formatSong(song) : null;
+  var rest = describe(station, now);
+  if (!lead) return rest;
+  return rest === "Your station" ? lead : lead + " \u00b7 " + rest;
+}
+
+function stationRow(station, showMatch) {
   return {
     id: station.id,
     title: station.name,
-    subtitle: describe(station),
+    subtitle: subtitle(station, showMatch),
     imageUrl: station.image || undefined,
     path: station.url,
     kind: "audio",
@@ -899,10 +1196,10 @@ function stationRow(station) {
   };
 }
 
-function stationList(stations) {
+function stationList(stations, showMatch) {
   return {
     type: "track-row-list",
-    items: stations.map(stationRow),
+    items: stations.map(function (s) { return stationRow(s, showMatch); }),
     selectable: true,
     selectionMode: "single",
     artwork: "cached",
@@ -1010,19 +1307,21 @@ function homeTab() {
 
 function discoverTab() {
   var option = function (g) { return { value: g, label: g.charAt(0).toUpperCase() + g.slice(1) }; };
+  var bySong = filters.by !== "name";
+  var selects = [{ type: "select", label: "Search", action: "set-by", value: filters.by, options: SEARCH_BY }];
+  if (!bySong) {
+    selects = selects.concat([
+      { type: "select", label: "Genre", action: "set-genre", value: filters.genre, options: [{ value: "", label: "Any genre" }]
+        .concat((filters.genre && GENRES.indexOf(filters.genre) < 0 ? [filters.genre] : []).concat(GENRES).map(option)) },
+      { type: "select", label: "Country", action: "set-country", value: filters.country, options: [{ value: "", label: "Any country" }].concat(countries) },
+      { type: "select", label: "Sort by", action: "set-order", value: filters.order, options: ORDERS }
+    ]);
+  }
   var out = [
-    { type: "search-input", placeholder: "Search stations by name", action: "search", value: filters.query, submitOnly: true, buttonLabel: "Search" },
-    {
-      type: "layout",
-      direction: "horizontal",
-      children: [
-        { type: "select", label: "Genre", action: "set-genre", value: filters.genre, options: [{ value: "", label: "Any genre" }]
-          .concat((filters.genre && GENRES.indexOf(filters.genre) < 0 ? [filters.genre] : []).concat(GENRES).map(option)) },
-        { type: "select", label: "Country", action: "set-country", value: filters.country, options: [{ value: "", label: "Any country" }].concat(countries) },
-        { type: "select", label: "Sort by", action: "set-order", value: filters.order, options: ORDERS }
-      ]
-    }
+    { type: "search-input", placeholder: bySong ? "A song or an artist, e.g. Daft Punk" : "Search stations by name", action: "search", value: filters.query, submitOnly: true, buttonLabel: "Search" },
+    { type: "layout", direction: "horizontal", children: selects }
   ];
+  if (bySong) return out.concat(songResults());
   if (filters.similar) {
     out.push({
       type: "toolbar",
@@ -1043,6 +1342,35 @@ function discoverTab() {
     out.push({ type: "button", label: "Show more", action: "more", variant: "secondary" });
   }
   return out;
+}
+
+/** Discover's results for a search by song. */
+function songResults() {
+  var out = [];
+  var now = filters.by === "now";
+  if (results.stations.length) out.push(stationList(results.stations, true));
+  if (results.error) {
+    out.push({ type: "toolbar", buttons: [{ label: "Try again", action: "retry" }], status: results.error, statusVariant: "error" });
+  } else if (results.loading) {
+    out.push({ type: "loading", message: "Looking for stations\u2026" });
+  } else if (!songQueryOk(filters.query)) {
+    out.push({ type: "text", content: now
+      ? "<p>Type a song or an artist to find the stations playing it right now.</p>"
+      : "<p>Type a song or an artist to find the stations that played it in the last 7 days.</p>" });
+  } else if (!results.stations.length) {
+    out.push(now
+      ? { type: "toolbar", status: "No station is playing \u201c" + filters.query + "\u201d right now.", buttons: [{ label: "Played this week", action: "set-by", data: { value: "plays" } }] }
+      : { type: "text", content: "<p>No station played \u201c" + escapeHtml(filters.query) + "\u201d in the last 7 days.</p>" });
+  }
+  // Said every time: an empty answer means "not on the stations we watch".
+  out.push({ type: "text", content: now
+    ? "<p><i>Covers about 500 of the most played stations in the directory, and stations people listened to in the last few minutes. From the Viboplr Radio service.</i></p>"
+    : "<p><i>Covers about 500 of the most played stations in the directory. From the Viboplr Radio service.</i></p>" });
+  return out;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 function heardTab() {
@@ -1102,6 +1430,7 @@ function openTab(next) {
     refreshSaved();
     loadSuggestions(false);
   }
+  refreshOnAir();
 }
 
 // ---------------------------------------------------------------------------
@@ -1109,14 +1438,27 @@ function openTab(next) {
 // ---------------------------------------------------------------------------
 
 function onStreamTitle(change) {
-  if (!change || !change.song || !change.station) return;
+  if (!change || !change.station) return;
+  var url = trim(change.station.path);
+  var song = change.song && trim(change.song.artistName) && trim(change.song.title)
+    ? { artist: trim(change.song.artistName), title: trim(change.song.title), at: Date.now() } : null;
+  var before = streamNow;
+  streamNow = isHttp(url) ? { url: url, song: song } : null;
+  if (!change.song) {
+    // A jingle or a show: the station is no longer on the song it was.
+    if (before && before.song) render();
+    return;
+  }
   var next = addHeard(heard, {
     title: change.song.title,
     artist: change.song.artistName,
     station: change.station.title,
     at: heardAt(change, Date.now())
   });
-  if (next === heard) return;
+  if (next === heard) {
+    if (streamNow && (!before || !before.song || before.url !== streamNow.url)) render();
+    return;
+  }
   heard = next;
   save("heard", heard);
   render();
@@ -1135,7 +1477,8 @@ function withStation(fn) {
 }
 
 function registerActions() {
-  var on = function (id, fn) { api.ui.onAction(id, fn); };
+  // Any action is use: "on air" stays current while the view is used.
+  var on = function (id, fn) { api.ui.onAction(id, function (d) { used(); return fn(d); }); };
   on("set-tab", function (d) { openTab(d && (d.tabId || d.tab || d.id)); });
   on("open-discover", function () { openTab("discover"); });
   on("open-genre", function (d) {
@@ -1144,6 +1487,7 @@ function registerActions() {
     filters.genre = tag;
     filters.query = "";
     filters.similar = null;
+    filters.by = "name";
     tab = "discover";
     confirmClear = false;
     search(false);
@@ -1155,6 +1499,14 @@ function registerActions() {
   on("search", function (d) { filters.query = trim(d && d.query); filters.similar = null; search(false); });
   on("set-genre", function (d) { filters.genre = trim(d && d.value); filters.similar = null; search(false); });
   on("clear-similar", function () { filters.similar = null; search(false); });
+  on("set-by", function (d) {
+    var by = trim(d && (d.value || (d.data && d.data.value)));
+    if (!SEARCH_BY.some(function (o) { return o.value === by; }) || by === filters.by) return;
+    filters.by = by;
+    filters.similar = null;
+    search(false);
+    if (by === "name") loadCountries();
+  });
   on("similar", withStation(showSimilar));
   on("set-country", function (d) {
     filters.country = trim(d && d.value);
@@ -1196,6 +1548,8 @@ function registerActions() {
 // ---------------------------------------------------------------------------
 
 var TOOL_LIMIT = 20;
+var TOOL_ON_AIR_WAIT_MS = 4000;
+var SEARCH_ON_AIR_WAIT_MS = 2000;
 var TOOL_MAX = 50;
 
 /** A station as a model reads it: what it is, how to name it back, nothing empty. */
@@ -1207,6 +1561,8 @@ function stationForAssistant(station) {
   if (station.bitrate) out.bitrateKbps = station.bitrate;
   if (station.listenersToday) out.listenersToday = station.listenersToday;
   if (station.offline) out.offline = formatOffline(station.workedAt, Date.now());
+  var song = onAirFor(station, Date.now());
+  if (song) out.onAir = { artistName: song.artist, title: song.title };
   return out;
 }
 
@@ -1267,6 +1623,8 @@ async function findStationsTool(args) {
   var more = Array.isArray(rows) && rows.length === limit + 1;
   found = found.slice(0, limit);
   remember(found);
+  used();
+  await onAirWithin(TOOL_ON_AIR_WAIT_MS);
   var out = { stations: found.map(stationForAssistant), more: more };
   if (like) out.similarBy = q.similar.tags;
   if (more) out.nextOffset = offset + limit;
@@ -1279,6 +1637,8 @@ async function listStationsTool() {
   } catch (e) {
     console.error("Couldn't refresh your stations for the assistant:", e);
   }
+  used();
+  await onAirWithin(TOOL_ON_AIR_WAIT_MS);
   var now = currentStation();
   return {
     playing: now ? stationForAssistant(now) : null,
@@ -1302,6 +1662,31 @@ async function suggestStationsTool() {
   return {
     forYou: groups.map(function (g) { return { genre: g.genre, why: g.why, stations: g.stations.map(stationForAssistant) }; }),
     popular: { label: suggest.popularLabel || "Popular today", stations: popular.map(stationForAssistant) }
+  };
+}
+
+var WHEN = { now: "now", week: "plays", any: "both" };
+
+async function findStationsPlayingTool(args) {
+  args = args || {};
+  var query = trim(args.query);
+  if (!songQueryOk(query)) throw new Error("query needs a song title, an artist, or both (at least two letters).");
+  var when = trim(args.when) || "any";
+  if (!WHEN[when]) throw new Error("when must be one of: now, week, any.");
+  used();
+  var found = (await stationsPlaying(WHEN[when], query)).slice(0, toolLimit(args.limit));
+  remember(found);
+  return {
+    stations: found.map(function (s) {
+      var m = s.match;
+      var match = { artistName: m.artist, title: m.title, onAirNow: m.onAir };
+      if (!m.onAir && m.at) match.lastPlayed = new Date(m.at).toISOString();
+      if (m.plays) match.playsThisWeek = m.plays;
+      return withFields(stationForAssistant(s), { match: match });
+    }),
+    coverage: when === "now"
+      ? "About 500 of the most played directory stations, plus ones people listened to in the last minutes."
+      : "About 500 of the most played directory stations; history is kept 7 days."
   };
 }
 
@@ -1351,6 +1736,7 @@ function registerTools() {
     find_stations: findStationsTool,
     list_stations: listStationsTool,
     suggest_stations: suggestStationsTool,
+    find_stations_playing: findStationsPlayingTool,
     songs_heard: songsHeardTool,
     play_station: playStationTool,
     set_favorite: setFavoriteTool
@@ -1419,6 +1805,7 @@ async function activate(hostApi) {
   playing = currentStation();
 
   unsubs.push(api.home.onFetchShelf("favorites", async function (limit) {
+    used();
     var list = favorites;
     if (!list.length) {
       // No favorites yet: suggestions, so the shelf is a way in.
@@ -1429,15 +1816,17 @@ async function activate(hostApi) {
       list = shelfPicks;
     }
     if (!list.length) return { status: "empty" };
+    await onAirWithin(SHELF_ON_AIR_WAIT_MS);
     return {
       status: "ok",
       items: list.slice(0, limit || 20).map(function (s) {
-        return { id: s.id, name: s.name, coverUrl: s.image || undefined, subtitle: describe(s), tracks: [toTrack(s)] };
+        return { id: s.id, name: s.name, coverUrl: s.image || undefined, subtitle: subtitle(s), tracks: [toTrack(s)] };
       })
     };
   }));
 
   unsubs.push(api.search.onQuery("stations", async function (query, limit) {
+    used();
     try {
       // Your own stations first: a station you added by its address is in no
       // directory, and this is how an assistant plays one without extra rights.
@@ -1453,17 +1842,41 @@ async function activate(hostApi) {
       var found = dedupe(own.concat(listed));
       if (!found.length) return { status: "empty" };
       remember(found);
+      await onAirWithin(SEARCH_ON_AIR_WAIT_MS);
       return {
         status: "ok",
         tracks: found.slice(0, limit || 10).map(function (s) {
           var t = toTrack(s);
-          t.snippet = describe(s);
+          t.snippet = subtitle(s);
           return t;
         })
       };
     } catch (e) {
       console.error("Station search failed:", e);
       return { status: "error", message: "Couldn't reach the station directory" };
+    }
+  }));
+
+  // Stations by what they play: on air now first, then this week's plays.
+  unsubs.push(api.search.onQuery("airplay", async function (query, limit) {
+    used();
+    if (!songQueryOk(query)) return { status: "empty" };
+    try {
+      var found = await stationsPlaying("both", query);
+      if (!found.length) return { status: "empty" };
+      remember(found);
+      var now = Date.now();
+      return {
+        status: "ok",
+        tracks: found.slice(0, limit || 10).map(function (s) {
+          var t = toTrack(s);
+          t.snippet = describeMatch(s.match, now);
+          return t;
+        })
+      };
+    } catch (e) {
+      console.error("Airplay search failed:", e);
+      return { status: "error", message: e && e.busy ? "The radio service is busy; try again in a minute" : "Couldn't reach the radio service" };
     }
   }));
 
@@ -1479,6 +1892,9 @@ function deactivate() {
   suggest.seq++;
   suggest.loading = false;
   pendingSuggestions = null;
+  if (onAirTimer) clearTimeout(onAirTimer);
+  onAirTimer = null;
+  pendingOnAir = null;
   api = null;
 }
 
@@ -1500,5 +1916,11 @@ return {
   _compareVersions: compareVersions,
   _tagKey: tagKey,
   _directoryTagIndex: directoryTagIndex,
-  _tasteTags: tasteTags
+  _tasteTags: tasteTags,
+  _onAirIndex: onAirIndex,
+  _songMatches: songMatches,
+  _describeMatch: describeMatch,
+  _formatAgo: formatAgo,
+  _songQueryOk: songQueryOk,
+  _songSearchPath: songSearchPath
 };

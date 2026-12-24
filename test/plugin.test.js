@@ -35,7 +35,7 @@ function fakeSaved(initial = {}) {
 async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", tags = null, current = null, saved = null } = {}) {
   const P = loadPlugin();
   const kv = new Map(Object.entries(seed));
-  const h = { kv, handlers: {}, calls: [], urls: [], notices: [], view: null, shelf: null, query: null, title: null, current, menu: {}, menuActions: {}, queueChanged: null, tools: {} };
+  const h = { kv, handlers: {}, calls: [], urls: [], notices: [], view: null, shelf: null, query: null, title: null, current, menu: {}, menuActions: {}, queueChanged: null, tools: {}, queries: {} };
   const api = {
     appVersion,
     library: tags ? { getTags: async () => tags } : undefined,
@@ -60,7 +60,7 @@ async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", ta
       onAction: (id, fn) => { h.menuActions[id] = fn; },
     },
     home: { onFetchShelf: (_id, fn) => { h.shelf = fn; return () => {}; } },
-    search: { onQuery: (_id, fn) => { h.query = fn; return () => {}; } },
+    search: { onQuery: (id, fn) => { h.queries[id] = fn; if (id === "stations") h.query = fn; return () => {}; } },
     assistant: { onTool: (name, fn) => { h.tools[name] = fn; return () => { delete h.tools[name]; }; } },
     saved: saved ? saved.api : undefined,
   };
@@ -696,4 +696,176 @@ test("refreshing from the directory writes only the favorites that changed", asy
   assert.equal(saved.items.get("uuid-2").value.name, "Renamed");
   assert.equal(saved.items.get("uuid-2").value.addedAt, 20, "it keeps its place");
   assert.equal(h.list().items[1].title, "Renamed");
+});
+
+// ---------------------------------------------------------------------------
+// The radio API (radio.viboplr.com): on air, and stations by what they play
+// ---------------------------------------------------------------------------
+
+const iso = (msAgo) => new Date(Date.now() - msAgo).toISOString();
+const nowEntry = (uuid, artist, title, msAgo = 60000, extra) =>
+  ({ stationuuid: uuid, name: "S " + uuid, monitored: true, now: { raw: artist + " - " + title, artist, title, is_song: true, since: iso(msAgo), checked_at: iso(msAgo), ...extra } });
+
+test("on air: only a song, and only one confirmed in the last 20 minutes", () => {
+  const P = loadPlugin();
+  const index = P._onAirIndex([
+    nowEntry("a", "Daft Punk", "One More Time"),
+    nowEntry("b", "Jingle", "Station ID", 60000, { is_song: false }),
+    nowEntry("c", "Old", "News", 21 * 60000),
+    { stationuuid: "d", now: null },
+  ], Date.now());
+  assert.deepEqual(Object.keys(index), ["a"]);
+  assert.equal(index.a.artist, "Daft Punk");
+});
+
+test("a song search lists stations on air first, then this week's plays by the latest, counting them", () => {
+  const P = loadPlugin();
+  const now = Date.now();
+  const matches = P._songMatches(
+    { stations: [nowEntry("x", "Daft Punk", "Get Lucky")] },
+    { plays: [
+      { stationuuid: "y", name: "Y", artist: "Daft Punk", title: "One More Time", is_song: true, started_at: new Date(now - 2 * 3600000).toISOString() },
+      { stationuuid: "x", name: "X", artist: "Daft Punk", title: "Around the World", is_song: true, started_at: new Date(now - 3 * 3600000).toISOString() },
+      { stationuuid: "y", name: "Y", artist: "Daft Punk", title: "Da Funk", is_song: true, started_at: new Date(now - 30 * 3600000).toISOString() },
+    ] },
+    now,
+  );
+  assert.deepEqual(matches.map((m) => m.uuid), ["x", "y"]);
+  assert.equal(P._describeMatch(matches[0].match, now), "On air now: Daft Punk \u2013 Get Lucky");
+  assert.equal(P._describeMatch(matches[1].match, now), "Played 2 h ago: Daft Punk \u2013 One More Time (2 times this week)");
+  assert.deepEqual(P._songMatches(null, null, now), []);
+  assert.deepEqual([1, 12 * 60, 3 * 3600, 26 * 3600, 80 * 3600].map((s) => P._formatAgo(now - s * 1000, now)),
+    ["just now", "12 min ago", "3 h ago", "yesterday", "3 days ago"]);
+});
+
+test("a song search needs two letters or digits, accented ones too", () => {
+  const P = loadPlugin();
+  assert.deepEqual(["", " a ", "--", "U2", "Björk", "Μά"].map(P._songQueryOk), [false, false, false, true, true, true]);
+  assert.equal(P._songSearchPath("plays", " daft punk ", 100), "/json/search/plays?q=daft%20punk&limit=100");
+});
+
+test("rows say what is on air, from one batched request; a failure just leaves it out", async () => {
+  const fav = { id: "uuid-1", uuid: "uuid-1", name: "Station 1", url: "https://s.example/1", image: null, country: "Greece", tags: [], codec: null, bitrate: null };
+  let down = false;
+  const h = await start({
+    seed: { favorites: [fav], recents: [{ ...fav, id: "uuid-2", uuid: "uuid-2", name: "Station 2", url: "https://s.example/2" }] },
+    respond: (u) => {
+      if (!u.startsWith("https://radio.viboplr.com/")) return [];
+      if (down) return new Error("offline");
+      return [nowEntry("uuid-1", "Daft Punk", "One More Time"), nowEntry("uuid-2", "Old", "Song", 30 * 60000)];
+    },
+  });
+  await flush();
+  const asked = h.urls.filter((u) => u.includes("radio.viboplr.com/json/now?uuids="));
+  assert.deepEqual(asked, ["https://radio.viboplr.com/json/now?uuids=uuid-1,uuid-2"]);
+  const items = findAll(h.view, "track-row-list").flatMap((l) => l.items);
+  assert.equal(items[0].subtitle, "On air: Daft Punk \u2013 One More Time \u00b7 Greece");
+  assert.equal(items[1].subtitle, "Greece", "a title nobody confirmed for 20 minutes isn't on air");
+  // Within two minutes the same stations aren't asked again.
+  await h.act("set-tab", { tabId: "stations" });
+  assert.equal(h.urls.filter((u) => u.includes("/json/now?")).length, 1);
+  // Saved favorites never carry it.
+  assert.equal(JSON.stringify(h.kv.get("recents")).includes("Daft"), false);
+});
+
+test("the playing station's own stream title wins over the API", async () => {
+  const h = await start({
+    seed: { favorites: [{ id: "uuid-1", uuid: "uuid-1", name: "Station 1", url: "https://s.example/1", tags: [] }] },
+    current: { key: "q:1", path: "https://s.example/1", title: "Station 1", is_live: true },
+    respond: (u) => (u.includes("radio.viboplr.com") ? [nowEntry("uuid-1", "API", "Song")] : []),
+  });
+  await flush();
+  h.title({ station: { title: "Station 1", path: "https://s.example/1" }, text: "Stream - Now", song: { artistName: "Stream", title: "Now" } });
+  await flush();
+  const subs = findAll(h.view, "track-row-list").flatMap((l) => l.items.map((i) => i.subtitle));
+  assert.ok(subs.every((s) => s.startsWith("On air: Stream \u2013 Now")), subs.join(" | "));
+  h.title({ station: { title: "Station 1", path: "https://s.example/1" }, text: "Station 1 jingle", song: null });
+  await flush();
+  const after = findAll(h.view, "track-row-list").flatMap((l) => l.items.map((i) => i.subtitle));
+  assert.ok(after.every((s) => !s.startsWith("On air")), "a jingle is not a song");
+});
+
+test("Discover searches by a song on air now, then by this week's plays", async () => {
+  const h = await start({
+    respond: (u) => {
+      if (u.includes("radio.viboplr.com/json/search/now")) return { seen_within_s: 1200, stations: [nowEntry("uuid-1", "Daft Punk", "One More Time")] };
+      if (u.includes("radio.viboplr.com/json/search/plays")) return { plays: [{ stationuuid: "uuid-2", name: "S2", artist: "Daft Punk", title: "Da Funk", is_song: true, started_at: iso(3600000) }] };
+      if (u.includes("/stations/byuuid")) return [row(1), row(2)];
+      return [];
+    },
+  });
+  await h.act("set-tab", { tabId: "discover" });
+  await h.act("set-by", { value: "now" });
+  const before = h.urls.length;
+  assert.match(JSON.stringify(h.view), /right now/, "asks for a song before searching");
+  assert.equal(h.urls.length, before, "nothing asked without a query");
+  await h.act("search", { query: "daft punk" });
+  assert.ok(h.urls.includes("https://radio.viboplr.com/json/search/now?q=daft%20punk&limit=100"));
+  assert.ok(!h.urls.some((u) => u.includes("/search/plays")));
+  assert.deepEqual(h.list().items.map((i) => [i.id, i.subtitle.split(" \u00b7 ")[0]]), [["uuid-1", "On air now: Daft Punk \u2013 One More Time"]]);
+  assert.equal(find(h.view, "select").value, "now");
+  await h.act("set-by", { value: "plays" });
+  assert.deepEqual(h.list().items.map((i) => i.id), ["uuid-2"]);
+  assert.match(h.list().items[0].subtitle, /^Played 1 h ago: Daft Punk \u2013 Da Funk/);
+  // Playing a result plays the station.
+  await h.act("play-station", { itemId: "uuid-2" });
+  assert.equal(h.calls[0].tracks[0].path, "https://s.example/2");
+  assert.equal(h.kv.get("recents")[0].match, undefined, "the match is never saved");
+});
+
+test("Discover's song search says when the radio service can't answer", async () => {
+  const h = await start({ respond: (u) => (u.includes("radio.viboplr.com/json/search") ? new Error("down") : []) });
+  await h.act("set-tab", { tabId: "discover" });
+  await h.act("set-by", { value: "plays" });
+  await h.act("search", { query: "abba" });
+  assert.match(JSON.stringify(h.view), /Couldn't reach the radio service/);
+});
+
+test("Cmd/Ctrl+K airplay: stations on air first, then ones that played it, each saying what", async () => {
+  const h = await start({
+    respond: (u) => {
+      if (u.includes("/json/search/now")) return { stations: [nowEntry("uuid-1", "ABBA", "Waterloo")] };
+      if (u.includes("/json/search/plays")) return { plays: [{ stationuuid: "uuid-2", name: "S2", artist: "ABBA", title: "SOS", is_song: true, started_at: iso(600000) }] };
+      if (u.includes("/byuuid")) return [row(2), row(1)];
+      return [];
+    },
+  });
+  const got = await h.queries.airplay("abba", 6);
+  assert.equal(got.status, "ok");
+  assert.deepEqual(got.tracks.map((t) => [t.path, t.snippet, t.is_live]), [
+    ["https://s.example/1", "On air now: ABBA \u2013 Waterloo", true],
+    ["https://s.example/2", "Played 10 min ago: ABBA \u2013 SOS", true],
+  ]);
+  assert.equal((await h.queries.airplay("a", 6)).status, "empty");
+  // Played from the dropdown: a station found this way is known by its address.
+  await h.act("play-station", { url: got.tracks[1].path, name: got.tracks[1].title });
+  assert.equal(h.kv.get("recents")[0].id, "uuid-2");
+});
+
+test("assistant: find_stations_playing returns stations with what matched", async () => {
+  const h = await start({
+    respond: (u) => {
+      if (u.includes("/json/search/now")) return { stations: [] };
+      if (u.includes("/json/search/plays")) return { plays: [{ stationuuid: "uuid-3", name: "S3", artist: "Muse", title: "Uprising", is_song: true, started_at: "2026-12-24T01:00:00Z" }] };
+      if (u.includes("/byuuid")) return [row(3)];
+      return [];
+    },
+  });
+  await assert.rejects(h.tools.find_stations_playing({ query: "x" }), /query/);
+  await assert.rejects(h.tools.find_stations_playing({ query: "muse", when: "soon" }), /when/);
+  const out = await h.tools.find_stations_playing({ query: "muse", when: "week" });
+  assert.ok(!h.urls.some((u) => u.includes("/json/search/now")), "week asks history only");
+  assert.deepEqual(out.stations[0].match, { artistName: "Muse", title: "Uprising", onAirNow: false, lastPlayed: "2026-12-24T01:00:00.000Z", playsThisWeek: 1 });
+  assert.equal(out.stations[0].id, "uuid-3");
+  // Named back by id.
+  h.current = null;
+  await h.tools.play_station({ id: "uuid-3" });
+  assert.equal(h.calls[0].tracks[0].path, "https://s.example/3");
+});
+
+test("manifest: the airplay provider and the new tool are declared", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"));
+  assert.ok(manifest.permissions.includes("network:radio.viboplr.com"));
+  assert.ok(manifest.contributes.searchProviders.some((p) => p.id === "airplay"));
+  assert.ok(manifest.contributes.assistant.tools.some((t) => t.name === "find_stations_playing" && t.readOnly));
 });
