@@ -46,6 +46,7 @@ async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", ta
         h.urls.push(url);
         const body = respond(url);
         if (body instanceof Error) throw body;
+        if (body && body.__status) return { status: body.__status, json: async () => ({}), text: async () => "" };
         return { status: 200, json: async () => body, text: async () => String(body) };
       },
     },
@@ -734,7 +735,7 @@ test("a song search lists stations on air first, then this week's plays by the l
   );
   assert.deepEqual(matches.map((m) => m.uuid), ["x", "y"]);
   assert.equal(P._describeMatch(matches[0].match, now), "On air now: Daft Punk \u2013 Get Lucky");
-  assert.equal(P._describeMatch(matches[1].match, now), "Played 2 h ago: Daft Punk \u2013 One More Time (2 times this week)");
+  assert.equal(P._describeMatch(matches[1].match, now), "Played 2 h ago: Daft Punk \u2013 One More Time \u00b7 2\u00d7 this week");
   assert.deepEqual(P._songMatches(null, null, now), []);
   assert.deepEqual([1, 12 * 60, 3 * 3600, 26 * 3600, 80 * 3600].map((s) => P._formatAgo(now - s * 1000, now)),
     ["just now", "12 min ago", "3 h ago", "yesterday", "3 days ago"]);
@@ -744,6 +745,46 @@ test("a song search needs two letters or digits, accented ones too", () => {
   const P = loadPlugin();
   assert.deepEqual(["", " a ", "--", "U2", "Björk", "Μά"].map(P._songQueryOk), [false, false, false, true, true, true]);
   assert.equal(P._songSearchPath("plays", " daft punk ", 100), "/json/search/plays?q=daft%20punk&limit=100");
+});
+
+// What /json/search/stations answers: one row per station.
+const stationHit = (uuid, { onAir = false, plays = 0, last = null, now = null } = {}) => ({
+  stationuuid: uuid, name: "S " + uuid, monitored: true, on_air: onAir, plays,
+  last_played: last ? { raw: last[0] + " - " + last[1], artist: last[0], title: last[1], is_song: true, started_at: iso(last[2]) } : null,
+  now: now ? { raw: now[0] + " - " + now[1], artist: now[0], title: now[1], is_song: true, since: iso(now[2] || 60000), checked_at: iso(30000) } : null,
+});
+
+test("stations by what they play: one answer, on air or played earlier, each with its count and what it's on now", () => {
+  const P = loadPlugin();
+  const now = Date.now();
+  const matches = P._stationMatches({ stations: [
+    stationHit("x", { onAir: true, plays: 3, now: ["Daft Punk", "Get Lucky"], last: ["Daft Punk", "Get Lucky", 60000] }),
+    stationHit("y", { plays: 2, last: ["Daft Punk", "One More Time", 2 * 3600000], now: ["ABBA", "SOS"] }),
+    stationHit("z", { plays: 1, last: ["Daft Punk", "Da Funk", 5 * 3600000] }),
+    stationHit("j", { onAir: true, now: null }),
+  ] }, now);
+  assert.deepEqual(matches.map((m) => m.uuid), ["x", "y", "z"], "a station with no song to show is left out");
+  assert.deepEqual(matches.map((m) => P._describeMatch(m.match, now)), [
+    "On air now: Daft Punk \u2013 Get Lucky \u00b7 3\u00d7 this week",
+    "Played 2 h ago: Daft Punk \u2013 One More Time \u00b7 2\u00d7 this week \u00b7 now: ABBA \u2013 SOS",
+    "Played 5 h ago: Daft Punk \u2013 Da Funk",
+  ]);
+  assert.deepEqual(P._stationMatches(null, now), []);
+});
+
+test("a song search keeps room for both halves", () => {
+  const P = loadPlugin();
+  const st = (n, onAir) => ({ id: n, match: { onAir } });
+  const ids = (list) => list.map((s) => s.id);
+  const on = Array.from({ length: 15 }, (_, i) => st("on" + i, true));
+  const off = Array.from({ length: 20 }, (_, i) => st("off" + i, false));
+  // Few on air: the rest is earlier.
+  assert.deepEqual(ids(P._mixMatches(on.slice(0, 2).concat(off), 10)), ["on0", "on1", "off0", "off1", "off2", "off3", "off4", "off5", "off6", "off7"]);
+  // Many on air: a third stays for earlier, on air still first.
+  assert.deepEqual(ids(P._mixMatches(on.concat(off), 10)), ["on0", "on1", "on2", "on3", "on4", "on5", "off0", "off1", "off2", "off3"]);
+  // Only as much room as there are earlier ones.
+  assert.equal(ids(P._mixMatches(on.concat(off.slice(0, 1)), 10)).filter((id) => id.startsWith("on")).length, 9);
+  assert.equal(P._mixMatches(on, 10).length, 10);
 });
 
 test("rows say what is on air, from one batched request; a failure just leaves it out", async () => {
@@ -835,7 +876,7 @@ test("On air lists what the watched stations play, filters as you type, and play
   // The box filters at once, and sorts and genres narrow the list.
   await h.act("air-filter", { query: "miles" });
   assert.deepEqual(h.list().items.map((i) => i.id), ["uuid-2"]);
-  assert.match(JSON.stringify(h.view), /1 of 3 stations/);
+  assert.match(JSON.stringify(h.view), /1 of 3 on air now/);
   await h.act("air-filter", { query: "" });
   await h.act("air-sort", { value: "popular" });
   assert.deepEqual(h.list().items.map((i) => i.id), ["uuid-1", "uuid-2", "uuid-3"]);
@@ -853,33 +894,81 @@ test("On air lists what the watched stations play, filters as you type, and play
   assert.equal(h.urls.filter((u) => u.endsWith("/json/onair")).length, 1);
 });
 
-test("On air: a song or an artist also finds this week's plays, once typing pauses", async () => {
+test("On air: a song or an artist lists stations on air and ones that played it earlier, in one list", async () => {
   const h = await start({
     respond: (u) => {
       if (u.endsWith("/json/onair")) return AIR;
-      if (u.includes("/json/search/plays")) {
-        return { plays: [
-          { stationuuid: "uuid-3", name: "S3", artist: "Daft Punk", title: "Da Funk", is_song: true, started_at: iso(7200000) },
-          { stationuuid: "uuid-5", name: "S5", artist: "Daft Punk", title: "Around the World", is_song: true, started_at: iso(3600000) },
+      if (u.includes("/json/search/stations")) {
+        return { stations: [
+          stationHit("uuid-3", { onAir: true, plays: 4, now: ["Daft Punk", "One More Time"], last: ["Daft Punk", "One More Time", 60000] }),
+          stationHit("uuid-6", { onAir: true, plays: 1, now: ["Daft Punk", "Digital Love"], last: ["Daft Punk", "Digital Love", 60000] }),
+          stationHit("uuid-5", { plays: 2, last: ["Daft Punk", "Around the World", 3600000], now: ["Miles Davis", "So What"] }),
         ] };
       }
-      if (u.includes("/byuuid")) return [row(3), row(5)];
+      if (u.includes("/byuuid")) return [row(3), row(5), row(6)];
       return [];
     },
   });
   await h.act("set-tab", { tabId: "onair" });
+  assert.ok(!findAll(h.view, "select").some((s) => s.label === "Show"), "no Show menu without a song search");
   await h.act("air-filter", { query: "d" });
   await h.act("air-filter", { query: "daft" });
   await h.act("air-filter", { query: "daft punk" });
-  assert.ok(!h.urls.some((u) => u.includes("/search/plays")), "not on every key");
+  assert.ok(!h.urls.some((u) => u.includes("/search/")), "not on every key");
+  // Until the answer comes, the stations on air show, and the rest is on its way.
+  assert.deepEqual(h.list().items.map((i) => i.id), ["uuid-3"]);
+  assert.ok(find(h.view, "loading"), "earlier ones are on their way");
   await sleep(700);
   await flush();
-  assert.deepEqual(h.urls.filter((u) => u.includes("/search/plays")), ["https://radio.viboplr.com/json/search/plays?q=daft%20punk&limit=100"]);
+  assert.deepEqual(h.urls.filter((u) => u.includes("radio.viboplr.com/json/search")), ["https://radio.viboplr.com/json/search/stations?q=daft%20punk&limit=100"]);
+  // One list: on air (the watched one first, then another the search found), then earlier.
   const lists = findAll(h.view, "track-row-list");
-  assert.deepEqual(lists.map((l) => l.items.map((i) => i.id)), [["uuid-3"], ["uuid-5"]], "a station on air with it isn't listed twice");
-  assert.match(lists[1].items[0].subtitle, /^Played 1 h ago: Daft Punk \u2013 Around the World/);
+  assert.equal(lists.length, 1);
+  assert.deepEqual(lists[0].items.map((i) => [i.id, i.subtitle.split(" \u00b7 Greece")[0].split(" \u00b7 GR")[0]]), [
+    ["uuid-3", "On air now: Daft Punk \u2013 One More Time \u00b7 4\u00d7 this week"],
+    ["uuid-6", "On air now: Daft Punk \u2013 Digital Love"],
+    ["uuid-5", "Played 1 h ago: Daft Punk \u2013 Around the World \u00b7 2\u00d7 this week \u00b7 now: Miles Davis \u2013 So What"],
+  ]);
+  assert.match(JSON.stringify(h.view), /2 on air now \u00b7 1 played earlier this week/);
+  const showMenu = findAll(h.view, "select").find((s) => s.label === "Show");
+  assert.deepEqual(showMenu.options.map((o) => o.label), ["On air and earlier", "On air now (2)", "Played earlier (1)"]);
+  // Either half on its own.
+  await h.act("air-show", { value: "earlier" });
+  assert.deepEqual(h.list().items.map((i) => i.id), ["uuid-5"]);
+  await h.act("air-show", { value: "now" });
+  assert.deepEqual(h.list().items.map((i) => i.id), ["uuid-3", "uuid-6"]);
+  await h.act("air-show", { value: "both" });
+  // The genre narrows the earlier ones too (their tags are jazz, funk).
+  await h.act("air-genre", { value: "house" });
+  assert.deepEqual(h.list().items.map((i) => i.id), ["uuid-3"]);
+  await h.act("air-genre", { value: "" });
   await h.act("play-station", { itemId: "uuid-5" });
   assert.equal(h.calls[0].tracks[0].path, "https://s.example/5");
+  // Other lists know what the earlier station is on now.
+  await h.act("set-tab", { tabId: "stations" });
+  assert.match(JSON.stringify(h.view), /On air: Miles Davis \u2013 So What/);
+});
+
+test("On air: nothing found says so, and a failed search can be retried", async () => {
+  let down = true;
+  const h = await start({
+    respond: (u) => {
+      if (u.endsWith("/json/onair")) return AIR;
+      if (u.includes("/json/search/stations")) return down ? new Error("down") : { stations: [] };
+      return [];
+    },
+  });
+  await h.act("set-tab", { tabId: "onair" });
+  await h.act("air-filter", { query: "zappa" });
+  await sleep(700);
+  await flush();
+  const retry = findAll(h.view, "toolbar").find((t) => t.statusVariant === "error");
+  assert.equal(retry.buttons[0].action, "air-found-retry");
+  down = false;
+  await h.act("air-found-retry");
+  await sleep(10);
+  await flush();
+  assert.match(JSON.stringify(h.view), /No station is playing \u201czappa\u201d now or played it in the last 7 days/);
 });
 
 test("On air says when the radio service can't answer, and tries again", async () => {
@@ -924,8 +1013,12 @@ test("assistant: on_air_now lists what stations play, filtered", async () => {
 test("Cmd/Ctrl+K airplay: stations on air first, then ones that played it, each saying what", async () => {
   const h = await start({
     respond: (u) => {
-      if (u.includes("/json/search/now")) return { stations: [nowEntry("uuid-1", "ABBA", "Waterloo")] };
-      if (u.includes("/json/search/plays")) return { plays: [{ stationuuid: "uuid-2", name: "S2", artist: "ABBA", title: "SOS", is_song: true, started_at: iso(600000) }] };
+      if (u.includes("/json/search/stations")) {
+        return { stations: [
+          stationHit("uuid-1", { onAir: true, plays: 1, now: ["ABBA", "Waterloo"] }),
+          stationHit("uuid-2", { plays: 1, last: ["ABBA", "SOS", 600000] }),
+        ] };
+      }
       if (u.includes("/byuuid")) return [row(2), row(1)];
       return [];
     },
@@ -942,21 +1035,46 @@ test("Cmd/Ctrl+K airplay: stations on air first, then ones that played it, each 
   assert.equal(h.kv.get("recents")[0].id, "uuid-2");
 });
 
+test("a radio service without the combined search is asked each half", async () => {
+  const h = await start({
+    respond: (u) => {
+      if (u.includes("/json/search/stations")) return { __status: 404 };
+      if (u.includes("/json/search/now")) return { stations: [nowEntry("uuid-1", "ABBA", "Waterloo")] };
+      if (u.includes("/json/search/plays")) return { plays: [{ stationuuid: "uuid-2", name: "S2", artist: "ABBA", title: "SOS", is_song: true, started_at: iso(600000) }] };
+      if (u.includes("/byuuid")) return [row(2), row(1)];
+      return [];
+    },
+  });
+  const got = await h.queries.airplay("abba", 6);
+  assert.deepEqual(got.tracks.map((t) => t.snippet), ["On air now: ABBA \u2013 Waterloo", "Played 10 min ago: ABBA \u2013 SOS"]);
+  // Any other failure is a failure, not a reason to ask twice more.
+  const busy = await start({ respond: (u) => (u.includes("/json/search/stations") ? { __status: 429 } : []) });
+  assert.equal((await busy.queries.airplay("abba", 6)).status, "error");
+  assert.ok(!busy.urls.some((u) => u.includes("/json/search/now")));
+});
+
 test("assistant: find_stations_playing returns stations with what matched", async () => {
   const h = await start({
     respond: (u) => {
-      if (u.includes("/json/search/now")) return { stations: [] };
-      if (u.includes("/json/search/plays")) return { plays: [{ stationuuid: "uuid-3", name: "S3", artist: "Muse", title: "Uprising", is_song: true, started_at: "2026-12-24T01:00:00Z" }] };
-      if (u.includes("/byuuid")) return [row(3)];
+      if (u.includes("/json/search/stations")) {
+        return { stations: [
+          stationHit("uuid-1", { onAir: true, plays: 0, now: ["Muse", "Starlight"] }),
+          { ...stationHit("uuid-3", { plays: 1, now: ["Blur", "Song 2"] }), last_played: { raw: "Muse - Uprising", artist: "Muse", title: "Uprising", is_song: true, started_at: "2026-12-24T01:00:00Z" } },
+        ] };
+      }
+      if (u.includes("/byuuid")) return [row(1), row(3)];
       return [];
     },
   });
   await assert.rejects(h.tools.find_stations_playing({ query: "x" }), /query/);
   await assert.rejects(h.tools.find_stations_playing({ query: "muse", when: "soon" }), /when/);
   const out = await h.tools.find_stations_playing({ query: "muse", when: "week" });
-  assert.ok(!h.urls.some((u) => u.includes("/json/search/now")), "week asks history only");
-  assert.deepEqual(out.stations[0].match, { artistName: "Muse", title: "Uprising", onAirNow: false, lastPlayed: "2026-12-24T01:00:00.000Z", playsThisWeek: 1 });
-  assert.equal(out.stations[0].id, "uuid-3");
+  assert.deepEqual(out.stations.map((s) => s.id), ["uuid-3"], "week: the ones that played it");
+  assert.deepEqual(out.stations[0].match, {
+    artistName: "Muse", title: "Uprising", onAirNow: false, lastPlayed: "2026-12-24T01:00:00.000Z", playsThisWeek: 1,
+    stationNowPlaying: { artistName: "Blur", title: "Song 2" },
+  });
+  assert.deepEqual((await h.tools.find_stations_playing({ query: "muse", when: "now" })).stations.map((s) => s.id), ["uuid-1"]);
   // Named back by id.
   h.current = null;
   await h.tools.play_station({ id: "uuid-3" });

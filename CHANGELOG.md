@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- **On air** shows a song or an artist as **one list**: the stations playing it now, then the ones that played it this week, instead of the week's stations waiting in a section below the whole on-air list. The count at the top says how many of each, and the new **Show** menu narrows it to either half.
+- Every station found says **how often it played it this week** ("On air now: ABBA – Waterloo · 3× this week"), and one that played it earlier says **what it is on now** ("Played 2 h ago: ABBA – SOS · now: Blur – Song 2").
+- **Radio airplay** in Cmd/Ctrl+K keeps room for stations that played it earlier when many are playing it now; so does **find_stations_playing**, whose results now carry `stationNowPlaying`.
+- Both halves come from one request to the radio service (`/json/search/stations`), which counts every matching play rather than the latest 100. With a radio service that doesn't have it yet, the plugin asks for each half as before.
+
 ## 0.7.0
 
 - **On air**, a new tab: what the about 500 most played stations are playing right now, every one whose stream names a song, the song that started last first. Type to filter by song, artist or station name as you go; narrow it by genre (the menu counts the stations in each) or sort by most played station or by name. Kept current every couple of minutes while you look at it.

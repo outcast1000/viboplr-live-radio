@@ -11,12 +11,15 @@
 - **On air**: what the about 500 most played directory stations are playing
   right now, filtered as you type by song, artist or station name, by genre,
   and sorted by when the song started, the station's popularity or its name.
-  A song or an artist also lists the stations that played it in the last 7
-  days. Every other station row also starts with the song it is playing now —
+  A song or an artist gives one list: the stations playing it now, then the
+  ones that played it in the last 7 days, each with how often it played it this
+  week and, for the earlier ones, what it is on now (**Show** narrows it to
+  either half). Every other station row also starts with the song it is playing now —
   from the [Viboplr Radio service](https://radio.viboplr.com) for directory
   stations, from the stream itself for the one you're listening to.
 - **Radio airplay** in Cmd/Ctrl+K: type a song or an artist and get the
-  stations playing it now, then the ones that played it lately.
+  stations playing it now, then the ones that played it lately, with room kept
+  for both.
 - **What it played**: a station's playlist over the last 7 days, newest first,
   each song playable by name. From the ♫ button on a station, or right-click a
   station in Vibo's queue or player bar. Kept for the stations the radio service
