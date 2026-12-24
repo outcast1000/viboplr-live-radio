@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- **AI assistants can use your stations.** With AI control on in Vibo, an assistant (Claude over MCP, or Vibo's own) can find stations in the directory (by name, genre, country, or like another station), see your favorites, recent stations and the one playing, get suggestions for your library's genres, and read the songs your stations played. Playing a station and adding or removing favorites change the app, so those two need **Plugin actions** switched on in Settings → AI control.
+- **Your favorites on every device.** On a Vibo with saved items, your favorite stations are kept by Vibo itself rather than inside this plugin, one per station, so the Community plugin can keep them the same on your other devices signed in to the same account (its *Same saved items on all my devices* switch). Favorites you already have move over once, in their order. On an older Vibo they stay where they were.
+- The Cmd/Ctrl+K station search lists your own matching stations first, including ones you added by address, and still answers with them when the directory can't be reached.
+
 ## 0.3.0
 
 - **Now playing** at the top of Home: the station Vibo is playing, with its star, so you can add it to your favorites (or take it out) without looking for it.

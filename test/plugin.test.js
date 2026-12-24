@@ -10,10 +10,32 @@ const row = (n, extra) => ({
 });
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)); };
 
-async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", tags = null, current = null } = {}) {
+// A fake api.saved: items by collection, plus `remote(changes)` to play a
+// change another device made.
+function fakeSaved(initial = {}) {
+  const items = new Map(Object.entries(initial).map(([k, v]) => [k, { key: k, value: v, changedAt: 1 }]));
+  const handlers = [];
+  const writes = [];
+  const api = {
+    list: async (c) => (c === "favorites" ? [...items.values()].map((i) => ({ ...i })) : []),
+    put: async (c, key, value) => { writes.push(["put", key]); items.set(key, { key, value: JSON.parse(JSON.stringify(value)), changedAt: Date.now() }); },
+    remove: async (c, key) => { writes.push(["remove", key]); items.delete(key); },
+    onChanged: (c, fn) => { handlers.push(fn); return () => {}; },
+  };
+  return {
+    api, items, writes,
+    remote: async (changes) => {
+      for (const ch of changes) ch.value === null ? items.delete(ch.key) : items.set(ch.key, { ...ch });
+      handlers.forEach((fn) => fn({ collection: "favorites", changes }));
+      await flush();
+    },
+  };
+}
+
+async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", tags = null, current = null, saved = null } = {}) {
   const P = loadPlugin();
   const kv = new Map(Object.entries(seed));
-  const h = { kv, handlers: {}, calls: [], urls: [], notices: [], view: null, shelf: null, query: null, title: null, current, menu: {}, menuActions: {}, queueChanged: null };
+  const h = { kv, handlers: {}, calls: [], urls: [], notices: [], view: null, shelf: null, query: null, title: null, current, menu: {}, menuActions: {}, queueChanged: null, tools: {} };
   const api = {
     appVersion,
     library: tags ? { getTags: async () => tags } : undefined,
@@ -39,6 +61,8 @@ async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", ta
     },
     home: { onFetchShelf: (_id, fn) => { h.shelf = fn; return () => {}; } },
     search: { onQuery: (_id, fn) => { h.query = fn; return () => {}; } },
+    assistant: { onTool: (name, fn) => { h.tools[name] = fn; return () => { delete h.tools[name]; }; } },
+    saved: saved ? saved.api : undefined,
   };
   await P.activate(api);
   h.act = async (id, data) => { h.handlers[id](data); await flush(); };
@@ -493,4 +517,183 @@ test("the Now playing row follows the queue, and a song is no station", async ()
   h.queueChanged();
   await flush();
   assert.notEqual(findAll(h.view, "section")[0].title, "Now playing");
+});
+
+// ---------------------------------------------------------------------------
+// Assistant tools
+// ---------------------------------------------------------------------------
+
+test("manifest: every assistant tool has a handler, and only reads are read-only", async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"));
+  const h = await start();
+  const declared = manifest.contributes.assistant.tools;
+  assert.deepEqual(declared.map((t) => t.name).sort(), Object.keys(h.tools).sort());
+  const writes = declared.filter((t) => t.readOnly !== true).map((t) => t.name).sort();
+  assert.deepEqual(writes, ["play_station", "set_favorite"]);
+  for (const t of declared) assert.ok(t.categories && t.categories.length, t.name + " declares categories");
+});
+
+test("find_stations searches by name, genre and country, and its ids can be played", async () => {
+  const h = await start({ respond: (u) => (u.includes("/stations/search") ? [row(1), row(2)] : []) });
+  const got = await h.tools.find_stations({ query: "fip", genre: "Jazz", country: "gr", limit: 5 });
+  const url = h.urls.find((u) => u.includes("name=fip"));
+  assert.ok(url.includes("name=fip") && url.includes("tag=jazz") && url.includes("countrycode=GR") && url.includes("limit=6"));
+  assert.deepEqual(got.stations.map((s) => s.id), ["uuid-1", "uuid-2"]);
+  assert.equal(got.stations[0].bitrateKbps, 128);
+  assert.equal(got.more, false);
+  await h.tools.play_station({ id: "uuid-2" });
+  assert.equal(h.calls[0].tracks[0].path, "https://s.example/2");
+  assert.equal(h.calls[0].tracks[0].is_live, true);
+});
+
+test("find_stations refuses bad arguments with a readable message", async () => {
+  const h = await start();
+  await assert.rejects(h.tools.find_stations({ country: "Greece" }), /ISO/);
+  await assert.rejects(h.tools.find_stations({ order: "random" }), /order must be/);
+  await assert.rejects(h.tools.find_stations({ similarTo: "nope" }), /find_stations or list_stations/);
+});
+
+test("find_stations similarTo leaves the station out and widens to one tag", async () => {
+  const h = await start({ respond: (u) => (u.includes("/stations/search") ? [row(1)] : []) });
+  await h.tools.find_stations({ query: "x" });
+  const got = await h.tools.find_stations({ similarTo: "uuid-1" });
+  assert.deepEqual(got.similarBy, ["jazz"]);
+  assert.equal(got.stations.length, 0);
+});
+
+test("list_stations: favorites, recent ones apart from them, and what is playing", async () => {
+  const fav = P0().toStation(row(1));
+  const rec = P0().toStation(row(2));
+  const h = await start({
+    seed: { favorites: [fav], recents: [rec, fav] },
+    current: { key: "q:1", path: "https://s.example/1", title: "Station 1", is_live: true },
+  });
+  const got = await h.tools.list_stations({});
+  assert.deepEqual(got.favorites.map((s) => s.id), ["uuid-1"]);
+  assert.equal(got.favorites[0].favorite, true);
+  assert.deepEqual(got.recent.map((s) => s.id), ["uuid-2"]);
+  assert.equal(got.playing.id, "uuid-1");
+});
+
+test("set_favorite adds by id or by an address it looks up, and removes", async () => {
+  const h = await start({ respond: (u) => (u.includes("/stations/search") ? [row(1)] : []) });
+  await h.tools.find_stations({});
+  assert.deepEqual(await h.tools.set_favorite({ id: "uuid-1", favorite: true }).then((r) => r.changed), true);
+  assert.equal((await h.tools.set_favorite({ id: "uuid-1", favorite: true })).changed, false);
+  const own = await h.tools.set_favorite({ url: "https://stream.example.org/live", name: "Mine", favorite: true });
+  assert.equal(own.station.name, "Mine");
+  assert.deepEqual(h.kv.get("favorites").map((s) => s.id), ["uuid-1", "https://stream.example.org/live"]);
+  await h.tools.set_favorite({ url: "https://stream.example.org/live", favorite: false });
+  assert.deepEqual(h.kv.get("favorites").map((s) => s.id), ["uuid-1"]);
+  await assert.rejects(h.tools.set_favorite({ id: "uuid-1" }), /favorite must be/);
+  assert.ok(h.menu["menu-unfavorite"].stationFilter.only.includes("https://s.example/1"), "the menu follows");
+});
+
+test("play_station by an address nobody knows still plays it", async () => {
+  const h = await start();
+  await h.tools.play_station({ url: "https://radio.example/live", name: "Somewhere" });
+  assert.equal(h.calls[0].tracks[0].title, "Somewhere");
+  await assert.rejects(Promise.resolve().then(() => h.tools.play_station({ url: "ftp://x" })), /http/);
+  await assert.rejects(Promise.resolve().then(() => h.tools.play_station({})), /by id/);
+});
+
+test("songs_heard: newest first, by station, with ISO times", async () => {
+  const at = Date.UTC(2026, 11, 24, 10, 0);
+  const h = await start({ seed: { heard: [
+    { title: "B", artist: "Y", station: "FIP", at: at + 1 },
+    { title: "A", artist: "X", station: "Jazz Radio", at },
+  ] } });
+  const all = await h.tools.songs_heard({});
+  assert.equal(all.total, 2);
+  assert.deepEqual(all.songs[0], { title: "B", artistName: "Y", station: "FIP", heardAt: new Date(at + 1).toISOString() });
+  assert.deepEqual((await h.tools.songs_heard({ station: "jazz radio" })).songs.map((s) => s.title), ["A"]);
+});
+
+test("suggest_stations answers with genre groups and popular ones, without the user's own", async () => {
+  const h = await start({
+    seed: { favorites: [P0().toStation(row(9))] },
+    tags: [{ name: "jazz", track_count: 50, liked: 0 }],
+    respond: (u) => {
+      if (u.includes("/json/tags")) return [{ name: "jazz", stationcount: 500 }];
+      if (u.includes("tag=jazz")) return [row(1), row(9)];
+      if (u.includes("/stations/search")) return [row(2)];
+      return [];
+    },
+  });
+  const got = await h.tools.suggest_stations({});
+  assert.equal(got.forYou[0].genre, "jazz");
+  assert.deepEqual(got.forYou[0].stations.map((s) => s.id), ["uuid-1"]);
+  assert.deepEqual(got.popular.stations.map((s) => s.id), ["uuid-2"]);
+  await h.tools.play_station({ id: "uuid-2" });
+  assert.equal(h.calls[0].tracks[0].path, "https://s.example/2");
+});
+
+test("the station search puts your own stations first, and still answers with them when the directory is down", async () => {
+  const mine = { id: "https://my.example/live", uuid: null, name: "My Jazz", url: "https://my.example/live", image: null, country: null, tags: [], codec: null, bitrate: null };
+  const h = await start({ seed: { favorites: [mine] }, respond: () => new Error("offline") });
+  const got = await h.query("jazz", 5);
+  assert.equal(got.status, "ok");
+  assert.deepEqual(got.tracks.map((t) => t.path), ["https://my.example/live"]);
+});
+
+function P0() { return { toStation: (r) => loadPlugin()._toStation(r) }; }
+
+// ---------------------------------------------------------------------------
+// Favorites as saved items (they follow the user to their other devices)
+// ---------------------------------------------------------------------------
+
+const station = (n, extra) => ({ ...loadPlugin()._toStation(row(n)), ...extra });
+
+test("favorites kept in storage move to saved items once, in their order", async () => {
+  const saved = fakeSaved();
+  const h = await start({ saved, seed: { favorites: [station(2), station(1)] } });
+  assert.deepEqual([...saved.items.keys()], ["uuid-2", "uuid-1"]);
+  assert.ok(saved.items.get("uuid-2").value.addedAt < saved.items.get("uuid-1").value.addedAt);
+  assert.equal(h.kv.get("favoritesSaved"), true);
+  assert.deepEqual(h.list().items.map((i) => i.id), ["uuid-2", "uuid-1"]);
+  // Not again: a favorite removed later doesn't come back from storage.
+  saved.items.delete("uuid-1");
+  const again = await start({ saved, seed: { favorites: [station(2), station(1)], favoritesSaved: true } });
+  assert.deepEqual(again.list().items.map((i) => i.id), ["uuid-2"]);
+});
+
+test("starring and unstarring write one saved item each, and never the plugin's storage", async () => {
+  const saved = fakeSaved();
+  const h = await start({ saved, respond: (u) => (u.includes("/stations/search") ? [row(1), row(2)] : []) });
+  await h.tools.find_stations({});
+  await h.tools.set_favorite({ id: "uuid-1", favorite: true });
+  await h.tools.set_favorite({ id: "uuid-2", favorite: true });
+  await h.tools.set_favorite({ id: "uuid-1", favorite: false });
+  await flush();
+  assert.deepEqual(saved.writes, [["put", "uuid-1"], ["put", "uuid-2"], ["remove", "uuid-1"]]);
+  assert.deepEqual([...saved.items.keys()], ["uuid-2"]);
+  assert.equal(h.kv.get("favorites"), undefined);
+  assert.ok(h.menu["menu-unfavorite"].stationFilter.only.includes("https://s.example/2"));
+});
+
+test("a favorite starred on another device shows up, and one removed there goes", async () => {
+  const saved = fakeSaved({ "uuid-1": station(1, { addedAt: 10 }) });
+  const h = await start({ saved });
+  assert.deepEqual(h.list().items.map((i) => i.id), ["uuid-1"]);
+  await saved.remote([{ key: "uuid-3", value: station(3, { addedAt: 20 }), changedAt: 2 }]);
+  assert.deepEqual(h.list().items.map((i) => i.id), ["uuid-1", "uuid-3"]);
+  assert.ok(h.menu["menu-unfavorite"].stationFilter.only.includes("https://s.example/3"));
+  await saved.remote([{ key: "uuid-1", value: null, changedAt: 3 }]);
+  assert.deepEqual(h.list().items.map((i) => i.id), ["uuid-3"]);
+});
+
+test("refreshing from the directory writes only the favorites that changed", async () => {
+  const saved = fakeSaved({
+    "uuid-1": station(1, { addedAt: 10 }),
+    "uuid-2": station(2, { addedAt: 20 }),
+  });
+  const h = await start({
+    saved,
+    respond: (u) => (u.includes("/byuuid") ? [row(1, { clickcount: 9, clicktrend: 1 }), row(2, { name: "Renamed" })] : []),
+  });
+  await flush();
+  assert.deepEqual(saved.writes, [["put", "uuid-2"]], "today's listeners alone are no change");
+  assert.equal(saved.items.get("uuid-2").value.name, "Renamed");
+  assert.equal(saved.items.get("uuid-2").value.addedAt, 20, "it keeps its place");
+  assert.equal(h.list().items[1].title, "Renamed");
 });

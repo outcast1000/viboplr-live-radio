@@ -20,6 +20,12 @@
   **Now playing**, and right-clicking a station in Vibo's queue or player bar
   offers **Add to favorites** / **Remove from favorites**.
 
+- **AI assistants** (Vibo's AI control: Claude over MCP, or the in-app
+  assistant) can find stations, list yours, suggest some, read the songs
+  heard, and — with **Plugin actions** allowed — play a station or change your
+  favorites. Tools: `find_stations`, `list_stations`, `suggest_stations`,
+  `songs_heard` (read-only), `play_station`, `set_favorite`.
+
 Requires Vibo **1.0.128** or newer (live stations in the queue:
 `PluginTrack.is_live` and `api.playback.onStreamTitle`).
 
