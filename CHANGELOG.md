@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 - Vibo's Home gets **two radio shelves** in place of "Live radio": **Favorite Radios** (the stations you starred) and **Suggested Radios** (picked from your library's genres, your favorites and what's popular where you are). Before, one shelf showed suggestions only until you starred your first station, and then they were gone from Home.
 - Starring a suggested station moves it from Suggested Radios to Favorite Radios. Favorite Radios keeps the old shelf's place and on/off setting on Home.
