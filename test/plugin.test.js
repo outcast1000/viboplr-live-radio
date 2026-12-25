@@ -35,7 +35,7 @@ function fakeSaved(initial = {}) {
 async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", tags = null, current = null, saved = null } = {}) {
   const P = loadPlugin();
   const kv = new Map(Object.entries(seed));
-  const h = { kv, handlers: {}, calls: [], urls: [], notices: [], view: null, shelf: null, query: null, title: null, current, menu: {}, menuActions: {}, queueChanged: null, tools: {}, queries: {}, navigated: [] };
+  const h = { kv, handlers: {}, calls: [], urls: [], notices: [], view: null, shelves: {}, query: null, title: null, current, menu: {}, menuActions: {}, queueChanged: null, tools: {}, queries: {}, navigated: [] };
   const api = {
     appVersion,
     library: tags ? { getTags: async () => tags } : undefined,
@@ -60,12 +60,14 @@ async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", ta
       registerItem: (item) => { h.menu[item.id] = item; return () => { delete h.menu[item.id]; }; },
       onAction: (id, fn) => { h.menuActions[id] = fn; },
     },
-    home: { onFetchShelf: (_id, fn) => { h.shelf = fn; return () => {}; } },
+    home: { onFetchShelf: (id, fn) => { h.shelves[id] = fn; return () => {}; } },
     search: { onQuery: (id, fn) => { h.queries[id] = fn; if (id === "stations") h.query = fn; return () => {}; } },
     assistant: { onTool: (name, fn) => { h.tools[name] = fn; return () => { delete h.tools[name]; }; } },
     saved: saved ? saved.api : undefined,
   };
   await P.activate(api);
+  h.shelf = (limit) => h.shelves.favorites(limit);
+  h.suggested = (limit) => h.shelves.suggested(limit);
   h.act = async (id, data) => { h.handlers[id](data); await flush(); };
   h.list = () => find(h.view, "track-row-list");
   h.P = P;
@@ -258,7 +260,7 @@ test("an answer to a search the user already changed is dropped", async () => {
 
 test("favorites persist, show on Home, and can be removed", async () => {
   const h = await start({ respond: (u) => (u.includes("/stations/search") ? [row(1)] : []) });
-  assert.equal((await h.shelf(20)).items[0].id, "uuid-1", "no favorites: a suggestion");
+  assert.equal((await h.shelf(20)).status, "empty", "no favorites: nothing to show");
   await h.act("set-tab", { tabId: "discover" });
   await h.act("favorite", { itemId: "uuid-1" });
   assert.equal(h.kv.get("favorites").length, 1);
@@ -433,22 +435,30 @@ test("adding a station closes the dialog", async () => {
   assert.equal(find(h.view, "dialog"), null);
 });
 
-test("with no favorites, the Home shelf offers suggestions, and keeps them for the next start", async () => {
+test("Suggested Radios offers suggestions, and keeps them for the next start", async () => {
   const respond = (u) => (u.includes("/stations/search") ? [row(4), row(5)] : []);
   const h = await start({ respond });
   await flush();
-  const got = await h.shelf(20);
+  const got = await h.suggested(20);
   assert.equal(got.status, "ok");
   assert.deepEqual(got.items.map((i) => i.id), ["uuid-4", "uuid-5"]);
   assert.equal(got.items[0].tracks[0].is_live, true);
   assert.deepEqual(h.kv.get("suggested").map((s) => s.id), ["uuid-4", "uuid-5"]);
   assert.equal(h.kv.get("suggested")[0].listenersToday, undefined, "saved without today's numbers");
+  assert.equal((await h.shelf(20)).status, "empty", "Favorite Radios never falls back to suggestions");
   // Restarted offline: the saved picks answer at once, and still play.
   const again = await start({ seed: { suggested: h.kv.get("suggested") }, respond: () => new Error("offline") });
-  assert.deepEqual((await again.shelf(20)).items.map((i) => i.id), ["uuid-4", "uuid-5"]);
-  // A favorite takes the shelf back.
+  assert.deepEqual((await again.suggested(20)).items.map((i) => i.id), ["uuid-4", "uuid-5"]);
+  // Starring a suggestion moves it from one shelf to the other.
   await h.act("favorite", { itemId: "uuid-5" });
   assert.deepEqual((await h.shelf(20)).items.map((i) => i.id), ["uuid-5"]);
+  assert.deepEqual((await h.suggested(20)).items.map((i) => i.id), ["uuid-4"]);
+});
+
+test("Suggested Radios is empty when the directory can't be reached and nothing is saved", async () => {
+  const h = await start({ respond: () => new Error("offline") });
+  await flush();
+  assert.equal((await h.suggested(20)).status, "empty");
 });
 
 // Starring the station that is playing, from Vibo's menus and from Home.

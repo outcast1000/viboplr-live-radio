@@ -47,7 +47,13 @@
     "homeShelves": [
       {
         "id": "favorites",
-        "title": "Live radio",
+        "title": "Favorite Radios",
+        "displayKind": "playlist-cards",
+        "limit": 20
+      },
+      {
+        "id": "suggested",
+        "title": "Suggested Radios",
         "displayKind": "playlist-cards",
         "limit": 20
       }
