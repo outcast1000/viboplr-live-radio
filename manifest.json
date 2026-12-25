@@ -49,13 +49,17 @@
         "id": "favorites",
         "title": "Favorite Radios",
         "displayKind": "playlist-cards",
-        "limit": 20
+        "limit": 20,
+        "defaultVisible": true,
+        "description": "The stations you starred."
       },
       {
         "id": "suggested",
         "title": "Suggested Radios",
         "displayKind": "playlist-cards",
-        "limit": 20
+        "limit": 20,
+        "defaultVisible": true,
+        "description": "Stations picked from your library's genres, your favorites and what's popular near you."
       }
     ],
     "searchProviders": [
