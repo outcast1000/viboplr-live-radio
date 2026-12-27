@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0
+
+- **Put your favorite stations in your order.** **Arrange** under Favorites moves a station to the top, up or down, and **Favorite Radios** on Vibo's Home follows: with more than 20 favorites, the first 20 are the ones it shows. Before, favorites stayed in the order you starred them, and the newest never reached Home.
+- **Name and note**: ✎ on a favorite (or right-click it in Vibo's queue or player bar → **Edit name and note…**) gives it your own name and a note. The note shows under the station in the view and on Home, and Cmd/Ctrl+K finds a station by it. Clearing your name gives back the directory's.
+- Your order and notes go to your other devices with your favorites. Moving a station writes only that station. Starring a station again, or refreshing it from the directory, keeps its name, note and place.
+- **Most listened.** Live Radio now counts how long you listen to each station, on this device only (kept in the plugin's own storage, never sent anywhere). Home has a **Most listened** section, this month or all time, with your total; each station's line says how long you listened ("12 h listened"); and Favorites can be shown **Most listened** first instead of in your order (the Home shelf keeps your order). Time counts while a station plays; a listen counts once it lasts two minutes, so flicking through stations adds time but not listens. **Clear** forgets it all.
+- **Update every device.** A device still on 0.9.0 doesn't know about the new order and notes: when it refreshes your favorites from the directory it saves them without them, and that reaches your other devices. Update Live Radio everywhere you use it before arranging or writing notes.
+- AI assistants get **edit_favorite** (rename, note, move), and **list_stations** gives the favorites in your order with their notes, plus **mostListened** (minutes, listens, this month's minutes).
+
 ## 0.9.0
 
 - Vibo's Home gets **two radio shelves** in place of "Live radio": **Favorite Radios** (the stations you starred) and **Suggested Radios** (picked from your library's genres, your favorites and what's popular where you are). Before, one shelf showed suggestions only until you starred your first station, and then they were gone from Home.

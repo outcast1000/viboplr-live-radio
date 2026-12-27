@@ -54,6 +54,7 @@ async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", ta
       playTracks: (tracks, i, ctx) => h.calls.push({ tracks, i, ctx }),
       onStreamTitle: (fn) => { h.title = fn; return () => { h.title = null; }; },
       getCurrentTrack: () => h.current,
+      isPlaying: () => !!h.isPlaying,
       onQueueChanged: (fn) => { h.queueChanged = fn; return () => { h.queueChanged = null; }; },
     },
     contextMenu: {
@@ -542,7 +543,7 @@ test("manifest: every assistant tool has a handler, and only reads are read-only
   const declared = manifest.contributes.assistant.tools;
   assert.deepEqual(declared.map((t) => t.name).sort(), Object.keys(h.tools).sort());
   const writes = declared.filter((t) => t.readOnly !== true).map((t) => t.name).sort();
-  assert.deepEqual(writes, ["play_station", "set_favorite"]);
+  assert.deepEqual(writes, ["edit_favorite", "play_station", "set_favorite"]);
   for (const t of declared) assert.ok(t.categories && t.categories.length, t.name + " declares categories");
 });
 
@@ -709,6 +710,339 @@ test("refreshing from the directory writes only the favorites that changed", asy
   assert.equal(saved.items.get("uuid-2").value.name, "Renamed");
   assert.equal(saved.items.get("uuid-2").value.addedAt, 20, "it keeps its place");
   assert.equal(h.list().items[1].title, "Renamed");
+});
+
+// ---------------------------------------------------------------------------
+// Your order and your notes
+// ---------------------------------------------------------------------------
+
+test("placeAt: a move ranks the station halfway between its new neighbours, and renumbers only when no number is left", () => {
+  const P = loadPlugin();
+  const fav = (id, extra) => ({ id, name: id, ...extra });
+  const list = [fav("a", { addedAt: 100 }), fav("b", { addedAt: 200 }), fav("c", { addedAt: 300 })];
+  let got = P._placeAt(list, 2, 0);
+  assert.deepEqual(got.order.map((s) => s.id), ["c", "a", "b"]);
+  assert.deepEqual(got.changed.map((s) => s.id), ["c"], "one station written");
+  assert.ok(got.changed[0].rank < 100);
+  got = P._placeAt(list, 0, 1);
+  assert.deepEqual(got.order.map((s) => s.id), ["b", "a", "c"]);
+  assert.equal(got.changed[0].rank, 250);
+  got = P._placeAt(list, 0, 2);
+  assert.ok(got.changed[0].rank > 300);
+  assert.deepEqual(P._placeAt(list, 1, 1).changed, [], "no move, nothing written");
+  assert.deepEqual(P._sortFavorites(got.order).map((s) => s.id), ["b", "c", "a"], "the ranks sort as moved");
+  // Favorites saved with no time at all (all tied): the list is numbered.
+  const tied = [fav("x"), fav("y"), fav("z")];
+  got = P._placeAt(tied, 2, 1);
+  assert.deepEqual(got.order.map((s) => s.id), ["x", "z", "y"]);
+  assert.equal(got.changed.length, 3);
+  assert.deepEqual(P._sortFavorites(got.order).map((s) => s.id), ["x", "z", "y"]);
+  // Moving back and forth in one gap until no number is left between them.
+  let order = [fav("a", { addedAt: 1 }), fav("b", { addedAt: 2 }), fav("c", { addedAt: 3 })];
+  for (let i = 0; i < 80; i++) {
+    const r = P._placeAt(order, 2, 1);
+    order = P._sortFavorites(r.order.map((s) => r.changed.find((c) => c.id === s.id) || s));
+    assert.deepEqual(order.map((s) => s.id), r.order.map((s) => s.id), "the saved ranks give the order shown");
+  }
+});
+
+test("cleanNote keeps lines, trims each, caps the length; noteLine puts it on one line", () => {
+  const P = loadPlugin();
+  assert.equal(P._cleanNote("  Jazz   mornings \r\n\n\n\n ads at :30  "), "Jazz mornings\n\nads at :30");
+  assert.equal(P._cleanNote("   \n "), "");
+  assert.equal(P._cleanNote(null), "");
+  assert.equal(P._cleanNote("x".repeat(600)).length, 500);
+  assert.equal(P._noteLine("Jazz mornings\n\nads at :30"), "Jazz mornings \u2014 ads at :30");
+});
+
+test("Arrange moves favorites, the Home shelf follows, and a move writes one saved item", async () => {
+  const saved = fakeSaved({
+    "uuid-1": station(1, { addedAt: 10 }),
+    "uuid-2": station(2, { addedAt: 20 }),
+    "uuid-3": station(3, { addedAt: 30 }),
+  });
+  const h = await start({ saved });
+  await flush();
+  saved.writes.length = 0;
+  const buttons = () => findAll(h.view, "toolbar").flatMap((t) => t.buttons || []).map((b) => b.action);
+  assert.ok(buttons().includes("arrange"));
+  await h.act("arrange");
+  assert.deepEqual(h.list().items.map((i) => i.actions), [["move-down"], ["move-top", "move-up", "move-down"], ["move-top", "move-up"]]);
+  await h.act("move-top", { itemId: "uuid-3" });
+  assert.deepEqual(h.list().items.map((i) => i.id), ["uuid-3", "uuid-1", "uuid-2"]);
+  await h.act("move-down", { itemId: "uuid-1" });
+  assert.deepEqual(h.list().items.map((i) => i.id), ["uuid-3", "uuid-2", "uuid-1"]);
+  assert.deepEqual(saved.writes, [["put", "uuid-3"], ["put", "uuid-1"]]);
+  assert.deepEqual((await h.shelf(20)).items.map((c) => c.id), ["uuid-3", "uuid-2", "uuid-1"]);
+  await h.act("arrange-done");
+  assert.ok(h.list().items[0].actions.includes("play-station"));
+  // The order holds after a restart, and on the other device.
+  const again = await start({ saved });
+  assert.deepEqual(again.list().items.map((i) => i.id), ["uuid-3", "uuid-2", "uuid-1"]);
+  // A new favorite goes last.
+  await saved.remote([{ key: "uuid-4", value: station(4, { addedAt: Date.now() }), changedAt: 9 }]);
+  assert.deepEqual(again.list().items.map((i) => i.id), ["uuid-3", "uuid-2", "uuid-1", "uuid-4"]);
+});
+
+test("Arrange is offered from two favorites on", async () => {
+  const h = await start({ seed: { favorites: [station(1)] } });
+  const buttons = () => findAll(h.view, "toolbar").flatMap((t) => t.buttons || []).map((b) => b.action);
+  assert.ok(!buttons().includes("arrange"));
+});
+
+test("Edit: a note shows under the station and on Home, a name is yours, and both survive a refresh and a re-star", async () => {
+  const saved = fakeSaved({ "uuid-1": station(1, { addedAt: 10 }) });
+  const h = await start({ saved, respond: (u) => (u.includes("/byuuid") ? [row(1, { favicon: "https://logo/1.png" })] : []) });
+  await flush();
+  assert.ok(h.list().items[0].actions.includes("edit"));
+  await h.act("edit", { itemId: "uuid-1" });
+  const dialog = find(h.view, "dialog");
+  assert.equal(dialog.title, "Edit Station 1");
+  assert.equal(findAll(dialog, "text-input")[0].value, "Station 1");
+  assert.equal(findAll(dialog, "text-input")[1].multiline, true);
+  await h.act("edit-name", { value: "Morning jazz" });
+  await h.act("edit-note", { value: "Best before 10am\nads at :30" });
+  await h.act("edit-save");
+  assert.equal(find(h.view, "dialog"), null);
+  const item = saved.items.get("uuid-1").value;
+  assert.equal(item.name, "Morning jazz");
+  assert.equal(item.ownName, true);
+  assert.equal(item.note, "Best before 10am\nads at :30");
+  assert.equal(h.list().items[0].title, "Morning jazz");
+  assert.match(h.list().items[0].subtitle, /^Best before 10am \u2014 ads at :30 \u00b7 Greece/);
+  assert.match((await h.shelf(20)).items[0].subtitle, /Best before 10am/);
+  // A refresh from the directory keeps them.
+  const later = await start({ saved, respond: (u) => (u.includes("/byuuid") ? [row(1, { favicon: "https://logo/new.png", name: "Directory Name" })] : []) });
+  await flush();
+  const refreshed = saved.items.get("uuid-1").value;
+  assert.equal(refreshed.image, "https://logo/new.png");
+  assert.equal(refreshed.name, "Morning jazz");
+  assert.equal(refreshed.note, "Best before 10am\nads at :30");
+  // Starring it again (the same station from a search) keeps them too.
+  await later.act("favorite", { itemId: "uuid-1" });
+  assert.equal(saved.items.get("uuid-1").value.note, "Best before 10am\nads at :30");
+  // Cmd/Ctrl+K finds it by its note.
+  const found = await later.query("before 10", 5);
+  assert.equal(found.tracks[0].path, "https://s.example/1");
+});
+
+test("Edit: clearing the note removes it, clearing your name gives back the directory's", async () => {
+  const saved = fakeSaved({ "uuid-1": station(1, { addedAt: 10, name: "Mine", ownName: true, note: "x" }) });
+  const h = await start({ saved, respond: (u) => (u.includes("/byuuid") ? [row(1)] : []) });
+  await flush();
+  saved.writes.length = 0;
+  await h.act("edit", { itemId: "uuid-1" });
+  await h.act("edit-name", { value: "" });
+  await h.act("edit-note", { value: "  " });
+  await h.act("edit-save");
+  await flush();
+  const item = saved.items.get("uuid-1").value;
+  assert.equal(item.note, undefined);
+  assert.equal(item.ownName, undefined);
+  assert.equal(item.name, "Station 1", "the directory's name, from a refresh");
+  // Cancel changes nothing.
+  saved.writes.length = 0;
+  await h.act("edit", { itemId: "uuid-1" });
+  await h.act("edit-note", { value: "never saved" });
+  await h.act("edit-cancel");
+  assert.equal(find(h.view, "dialog"), null);
+  assert.deepEqual(saved.writes, []);
+});
+
+test("Edit from Vibo's menu on a favorite station opens the dialog in the view", async () => {
+  const h = await start({ seed: { favorites: [station(1, { addedAt: 1 })] } });
+  assert.equal(h.menu["menu-edit-favorite"].stationFilter.only[0], "https://s.example/1");
+  h.menuActions["menu-edit-favorite"]({ kind: "station", title: "Station 1", stationUrl: "https://s.example/1" });
+  await flush();
+  assert.equal(find(h.view, "dialog").title, "Edit Station 1");
+  assert.deepEqual(h.navigated, ["radio"]);
+});
+
+test("assistant: edit_favorite renames, notes and moves; list_stations gives the order and the notes", async () => {
+  const saved = fakeSaved({
+    "uuid-1": station(1, { addedAt: 10 }),
+    "uuid-2": station(2, { addedAt: 20 }),
+  });
+  const h = await start({ saved });
+  const out = await h.tools.edit_favorite({ id: "uuid-2", note: "Late nights", position: "top" });
+  assert.deepEqual([out.position, out.of, out.station.note], [1, 2, "Late nights"]);
+  const listed = await h.tools.list_stations({});
+  assert.deepEqual(listed.favorites.map((s) => [s.id, s.note]), [["uuid-2", "Late nights"], ["uuid-1", undefined]]);
+  assert.equal((await h.tools.edit_favorite({ id: "uuid-2", position: "2" })).position, 2);
+  await assert.rejects(h.tools.edit_favorite({ id: "uuid-2", position: "first" }), /position/);
+  await assert.rejects(h.tools.edit_favorite({ id: "uuid-2", note: "x".repeat(501) }), /500/);
+  await assert.rejects(h.tools.edit_favorite({ url: "https://not.a.favorite/live" }), /isn't one of the user's favorites/);
+});
+
+// ---------------------------------------------------------------------------
+// Listening stats
+// ---------------------------------------------------------------------------
+
+test("addListening counts time per station and per month, and a listen only once it lasted", () => {
+  const P = loadPlugin();
+  const st = { id: "uuid-1", uuid: "uuid-1", name: "One", url: "https://s/1", image: null };
+  const dec = new Date(2026, 11, 20, 12).getTime();
+  const jan = new Date(2027, 0, 2, 12).getTime();
+  let stats = P._addListening({}, st, 90, dec, false);
+  stats = P._addListening(stats, st, 60, dec, true);
+  stats = P._addListening(stats, st, 600, jan, true);
+  assert.equal(stats["uuid-1"].secs, 750);
+  assert.equal(stats["uuid-1"].listens, 2);
+  assert.deepEqual(stats["uuid-1"].months, { "2026-12": 150, "2027-01": 600 });
+  assert.equal(P._listenedSecs(stats["uuid-1"], "2026-12"), 150);
+  // Only the last 13 months are kept.
+  let many = {};
+  for (let m = 0; m < 20; m++) many = P._addListening(many, st, 60, new Date(2025, m, 5).getTime(), false);
+  assert.equal(Object.keys(many["uuid-1"].months).length, 13);
+  assert.equal(many["uuid-1"].secs, 1200, "the total keeps every month");
+  assert.deepEqual([30, 59 * 60, 3600, 9000, 36000, 468000].map(P._formatListened), ["0 min", "59 min", "1 h", "2.5 h", "10 h", "130 h"]);
+});
+
+test("topListened ranks by time, this month or all time, and leaves out under a minute", () => {
+  const P = loadPlugin();
+  const stats = {
+    a: { secs: 7200, months: { "2026-12": 60 } },
+    b: { secs: 3600, months: { "2026-12": 3000 } },
+    c: { secs: 30, months: { "2026-12": 30 } },
+  };
+  assert.deepEqual(P._topListened(stats, null), ["a", "b"]);
+  assert.deepEqual(P._topListened(stats, "2026-12"), ["b", "a"]);
+  assert.deepEqual(P._topListened(stats, null, 1), ["a"]);
+});
+
+async function withClock(fn) {
+  const real = Date.now;
+  let now = new Date(2026, 11, 27, 20, 0).getTime();
+  Date.now = () => now;
+  try { await fn((ms) => { now += ms; }); } finally { Date.now = real; }
+}
+
+test("listening: time adds up while a station plays, pauses stop the clock, and it is saved", async () => {
+  await withClock(async (advance) => {
+    const h = await start({ seed: { favorites: [station(1, { addedAt: 1 }), station(2, { addedAt: 2 })] } });
+    h.current = { is_live: true, path: "https://s.example/1", title: "Station 1" };
+    h.isPlaying = true;
+    const tick = () => h.P._tickListening();
+    tick(); // starts the listen
+    for (let i = 0; i < 4; i++) { advance(15000); tick(); }
+    // Paused for an hour: nothing counted, and the next tick starts a new listen.
+    h.isPlaying = false;
+    advance(3600000); tick();
+    h.isPlaying = true; tick();
+    advance(15000); tick();
+    // A machine that slept for an hour while "playing" counts none of it: the
+    // gap starts a new listen.
+    advance(3600000); tick();
+    await flush();
+    advance(60000); tick(); // past the save interval
+    await flush();
+    const saved = h.kv.get("listening");
+    assert.ok(saved, "saved to the plugin's storage");
+    const e = saved["uuid-1"];
+    // 4 ticks (60s), then 1 after the pause (15s), nothing for the sleep, then a
+    // late tick capped at two ticks' worth (30s).
+    assert.equal(e.secs, 60 + 15 + 30);
+  });
+});
+
+test("listening: a listen counts once it passes two minutes, once; Home shows Most listened and the row says how long", async () => {
+  await withClock(async (advance) => {
+    const h = await start({ seed: { favorites: [station(1, { addedAt: 1 }), station(2, { addedAt: 2 })] } });
+    h.current = { is_live: true, path: "https://s.example/2", title: "Station 2" };
+    h.isPlaying = true;
+    h.P._tickListening();
+    for (let i = 0; i < 12; i++) { advance(15000); h.P._tickListening(); } // 3 minutes
+    advance(60000); h.P._tickListening();
+    await flush();
+    const e = h.kv.get("listening")["uuid-2"];
+    assert.equal(e.listens, 1);
+    // Home: the Most listened section, and the order by listening.
+    await h.act("set-tab", { tabId: "stations" });
+    const sections = findAll(h.view, "section").map((s) => s.title);
+    assert.ok(sections.includes("Most listened"));
+    const top = findAll(h.view, "section").find((s) => s.title === "Most listened");
+    assert.equal(find(top, "toolbar").status, "This month: 3 min on 1 station");
+    assert.equal(find(top, "track-row-list").items[0].id, "uuid-2");
+    const favs = findAll(h.view, "section").find((s) => s.title === "Favorites");
+    assert.match(find(favs, "track-row-list").items[1].subtitle, /3 min listened$/);
+    await h.act("set-fav-order", { value: "listened" });
+    const favs2 = findAll(h.view, "section").find((s) => s.title === "Favorites");
+    assert.deepEqual(find(favs2, "track-row-list").items.map((i) => i.id), ["uuid-2", "uuid-1"]);
+    assert.equal(h.kv.get("favoritesOrder"), "listened");
+    assert.deepEqual((await h.shelf(20)).items.map((c) => c.id), ["uuid-1", "uuid-2"], "the Home shelf keeps your order");
+    // The assistant sees it.
+    const listed = await h.tools.list_stations({});
+    assert.equal(listed.mostListened[0].id, "uuid-2");
+    assert.equal(listed.mostListened[0].listens, 1);
+    // Clear asks first, then empties it.
+    await h.act("ask-clear-stats");
+    await h.act("clear-stats");
+    assert.deepEqual(h.kv.get("listening"), {});
+    assert.ok(!findAll(h.view, "section").some((s) => s.title === "Most listened"));
+  });
+});
+
+test("Edit: saving only a note leaves a long directory name alone", async () => {
+  const long = "A".repeat(150);
+  const saved = fakeSaved({ "uuid-1": station(1, { addedAt: 10, name: long }) });
+  const h = await start({ saved });
+  await h.act("edit", { itemId: "uuid-1" });
+  await h.act("edit-note", { value: "Mornings" });
+  await h.act("edit-save");
+  const item = saved.items.get("uuid-1").value;
+  assert.equal(item.name, long, "not cut to 120");
+  assert.equal(item.ownName, undefined, "still the directory's name");
+  assert.equal(item.note, "Mornings");
+});
+
+test("Edit: clearing the name of a station added by address gives it the address's name", async () => {
+  const h = await start({ respond: () => [] });
+  await h.act("open-add");
+  await h.act("form-url", { value: "https://stream.example.org/live" });
+  await h.act("form-name", { value: "Kitchen" });
+  await h.act("add-own");
+  assert.equal(h.kv.get("favorites")[0].name, "Kitchen");
+  const id = h.kv.get("favorites")[0].id;
+  await h.act("edit", { itemId: id });
+  await h.act("edit-name", { value: "" });
+  await h.act("edit-save");
+  assert.equal(h.kv.get("favorites")[0].name, "stream.example.org");
+});
+
+test("listening: time kept under a station's address joins it once it is known by its directory id", async () => {
+  const P = loadPlugin();
+  const byUrl = { id: "https://s.example/1", uuid: null, name: "Station 1", url: "https://s.example/1" };
+  const known = { id: "uuid-1", uuid: "uuid-1", name: "Station 1", url: "https://s.example/1" };
+  const dec = new Date(2026, 11, 20).getTime();
+  let stats = P._addListening({}, byUrl, 3600, dec, true);
+  stats = P._addListening(stats, known, 600, dec + 1000, true);
+  assert.deepEqual(Object.keys(stats), ["uuid-1"], "one entry");
+  assert.equal(stats["uuid-1"].secs, 4200);
+  assert.equal(stats["uuid-1"].listens, 2);
+  assert.equal(stats["uuid-1"].months["2026-12"], 4200);
+  assert.equal(P._foldStats(stats, known), stats, "nothing to fold: the same object");
+  // At start: the saved stats are folded into the favorites' ids.
+  const h = await start({
+    seed: { favorites: [station(1, { addedAt: 1 })], listening: { "https://s.example/1": { name: "Station 1", url: "https://s.example/1", secs: 7200, listens: 3, months: { "2026-12": 7200 } } } },
+  });
+  await flush();
+  assert.deepEqual(Object.keys(h.kv.get("listening")), ["uuid-1"]);
+  assert.match(h.list().items[0].subtitle, /2 h listened$/);
+});
+
+test("listening: the minute's save doesn't redraw the view while a form is open in it", async () => {
+  await withClock(async (advance) => {
+    const h = await start({ appVersion: "1.0.100", seed: { favorites: [station(1, { addedAt: 1 })] } });
+    h.current = { is_live: true, path: "https://s.example/1", title: "Station 1" };
+    h.isPlaying = true;
+    await h.act("edit", { itemId: "uuid-1" }); // an older host: the form is a section in the view
+    const before = h.view;
+    h.P._tickListening();
+    for (let i = 0; i < 5; i++) { advance(15000); h.P._tickListening(); }
+    await flush();
+    assert.ok(h.kv.get("listening"), "still saved");
+    assert.equal(h.view, before, "not redrawn");
+  });
 });
 
 // ---------------------------------------------------------------------------

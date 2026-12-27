@@ -32,6 +32,17 @@
   streaming plugins.
 - Favorites also show on **Home**, and stations can be searched from
   Cmd/Ctrl+K.
+- **Your order**: **Arrange** under Favorites moves stations to the top, up or
+  down; the first ones lead **Favorite Radios** on Vibo's Home.
+- **Most listened**: Live Radio counts how long you listen to each station
+  (on this device, in its own storage; nothing is sent anywhere). Home's
+  **Most listened** shows your top stations this month or all time, each
+  station says how long you listened, and Favorites can be ordered by it.
+  A listen counts once it lasts two minutes. **Clear** forgets it all.
+- **Name and note** (✎ on a favorite, or right-click it in Vibo's queue or
+  player bar → **Edit name and note…**): give a station your own name and a
+  note — what it plays when, why you keep it. The note shows under the station
+  and on Home, and Cmd/Ctrl+K finds a station by it.
 - **Star the station you're listening to**: it sits at the top of Home under
   **Now playing**, and right-clicking a station in Vibo's queue or player bar
   offers **Add to favorites** / **Remove from favorites**.
@@ -40,7 +51,8 @@
   assistant) can find stations, list yours, suggest some, read the songs
   heard, and — with **Plugin actions** allowed — play a station or change your
   favorites. Tools: `find_stations`, `find_stations_playing`, `on_air_now`, `station_playlist`, `list_stations`,
-  `suggest_stations`, `songs_heard` (read-only), `play_station`, `set_favorite`.
+  `suggest_stations`, `songs_heard` (read-only), `play_station`, `set_favorite`,
+  `edit_favorite` (rename, note, move).
 
 Requires Vibo **1.0.128** or newer (live stations in the queue:
 `PluginTrack.is_live` and `api.playback.onStreamTitle`).
