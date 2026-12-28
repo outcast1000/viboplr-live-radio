@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0
 
 - **Create playlists from what your stations played.** **Create playlist…** (under Favorites, under Most listened, and on **What it played**) takes the last 30 songs of each station, at most 10 stations, mixes them and lists each song once. Look the list over, play it, or save it to Vibo's Playlists under a name of your own.
 - Station slogans sent as songs ("Virgin Radio – Style Rock") are removed when they repeat. Stations the radio service keeps no list for are left out and named.
