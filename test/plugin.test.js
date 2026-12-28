@@ -35,7 +35,7 @@ function fakeSaved(initial = {}) {
 async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", tags = null, current = null, saved = null } = {}) {
   const P = loadPlugin();
   const kv = new Map(Object.entries(seed));
-  const h = { kv, handlers: {}, calls: [], urls: [], notices: [], view: null, shelves: {}, query: null, title: null, current, menu: {}, menuActions: {}, queueChanged: null, tools: {}, queries: {}, navigated: [] };
+  const h = { kv, handlers: {}, calls: [], urls: [], notices: [], view: null, shelves: {}, query: null, title: null, current, menu: {}, menuActions: {}, queueChanged: null, tools: {}, queries: {}, navigated: [], resolvePlay: {}, itemClick: {}, savedPlaylists: [], savePlaylist: null };
   const api = {
     appVersion,
     library: tags ? { getTags: async () => tags } : undefined,
@@ -61,7 +61,12 @@ async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", ta
       registerItem: (item) => { h.menu[item.id] = item; return () => { delete h.menu[item.id]; }; },
       onAction: (id, fn) => { h.menuActions[id] = fn; },
     },
-    home: { onFetchShelf: (id, fn) => { h.shelves[id] = fn; return () => {}; } },
+    home: {
+      onFetchShelf: (id, fn) => { h.shelves[id] = fn; return () => {}; },
+      onResolvePlay: (id, fn) => { h.resolvePlay[id] = fn; return () => {}; },
+      onItemClick: (id, fn) => { h.itemClick[id] = fn; return () => {}; },
+    },
+    playlists: { save: async (data) => { if (h.savePlaylist) await h.savePlaylist(data); h.savedPlaylists.push(data); return h.savedPlaylists.length; } },
     search: { onQuery: (id, fn) => { h.queries[id] = fn; if (id === "stations") h.query = fn; return () => {}; } },
     assistant: { onTool: (name, fn) => { h.tools[name] = fn; return () => { delete h.tools[name]; }; } },
     saved: saved ? saved.api : undefined,
@@ -396,7 +401,7 @@ test("an answer to a search the user already changed is dropped", async () => {
     ui: { setViewData: (_i, v) => { view = v; }, onAction: (id, fn) => { handlers[id] = fn; }, showNotification() {} },
     storage: { get: async () => null, set: async () => {} },
     network: { fetch: (url) => new Promise((r) => waiting.push({ url, done: (b) => r({ status: 200, json: async () => b }) })) },
-    playback: {}, home: { onFetchShelf: () => () => {} }, search: { onQuery: () => () => {} },
+    playback: {}, home: { onFetchShelf: () => () => {}, onResolvePlay: () => () => {}, onItemClick: () => () => {} }, search: { onQuery: () => () => {} },
   });
   handlers["set-tab"]({ tabId: "discover" });
   handlers.search({ query: "new" });
@@ -1697,4 +1702,265 @@ test("assistant: station_playlist pages back, and says when the service keeps no
   const other = await h.tools.station_playlist({ id: "uuid-2" });
   assert.equal(other.followed, false);
   assert.match(other.note, /no history/);
+});
+
+// ---------------------------------------------------------------------------
+// Playlists from what stations played
+// ---------------------------------------------------------------------------
+
+const song = (artist, title) => ({ artist, title, at: null });
+const names = (songs) => songs.map((s) => s.artist + " - " + s.title);
+const fav = (n, extra) => ({ id: "uuid-" + n, uuid: "uuid-" + n, name: "Station " + n, url: "https://s.example/" + n, tags: [], addedAt: n, ...extra });
+// Answers /history per station uuid; anything else is empty.
+const histories = (byUuid) => (u) => {
+  const m = /stations\/([^/]+)\/history/.exec(u);
+  if (!m) return [];
+  const got = byUuid[m[1]];
+  return Array.isArray(got) ? { monitored: true, plays: got } : got || { monitored: false, plays: [] };
+};
+const asked = (h) => h.urls.filter((u) => u.includes("/history"));
+const button = (h, action) => findAll(h.view, "toolbar").flatMap((t) => t.buttons).find((b) => b.action === action);
+const at = "2026-12-24T10:00:00Z";
+
+test("made playlists: stations take turns, and a song appears once under any case or accents", () => {
+  const P = loadPlugin();
+  // The third station's first song is taken, so its turn goes to its next one.
+  assert.deepEqual(names(P._mixSongs([
+    [song("ABBA", "SOS"), song("Blur", "Song 2"), song("Air", "Sexy Boy")],
+    [song("Abba", "Sos"), song("Beyoncé", "Halo")],
+    [song("BEYONCE", "halo"), song("Blur", "Song  2"), song("Can", "Vitamin C")],
+  ])), ["ABBA - SOS", "Beyoncé - Halo", "Blur - Song  2", "Air - Sexy Boy", "Can - Vitamin C"]);
+  assert.deepEqual(P._mixSongs([]), []);
+});
+
+test("made playlists: a slogan that repeats is dropped, a real artist named like the station isn't", () => {
+  const P = loadPlugin();
+  const left = (plays, ...stationNames) => names(P._dropSlogans(plays, stationNames).songs);
+  const slogan = song("Virgin Radio", "Style Rock");
+  assert.deepEqual(left([slogan, song("Muse", "Uprising"), slogan], "Virgin Radio Italy"), ["Muse - Uprising"]);
+  assert.equal(P._dropSlogans([slogan, slogan, slogan], ["Virgin Radio Italy"]).slogans, 1);
+  assert.deepEqual(left([song("*** BR24", "Hier ist Bayern"), song("BR24", "Hier ist Bayern"), song("BR24", "Hier ist Bayern")], "BR24"), []);
+  // Once is a song: Heart on Heart 80s.
+  assert.deepEqual(left([song("Heart", "These Dreams")], "Heart 80s"), ["Heart - These Dreams"]);
+  // Many titles are an artist: Kumar Sanu Radio repeats his songs.
+  const sanu = ["A", "B", "C", "D"].map((t) => song("Kumar Sanu", t));
+  assert.equal(left(sanu.concat(sanu), "Kumar Sanu Radio").length, 8);
+  // Part of a word isn't the station, and other artists may repeat.
+  assert.equal(left([song("Virgin", "X"), song("Virgin", "X")], "Virginia FM").length, 2);
+  assert.equal(left([song("Muse", "Uprising"), song("Muse", "Uprising")], "Virgin Radio Italy").length, 2);
+});
+
+test("made playlists: the first 10 listed stations, once each, naming the ones the directory doesn't list", () => {
+  const P = loadPlugin();
+  const got = P._pickStations([fav(0, { uuid: null }), fav(1), fav(1)].concat(Array.from({ length: 11 }, (_, i) => fav(i + 2))));
+  assert.deepEqual(got.picked.map((s) => s.uuid), Array.from({ length: 10 }, (_, i) => "uuid-" + (i + 1)));
+  assert.deepEqual(got.unlisted.map((s) => s.id), ["uuid-0"]);
+  assert.equal(got.more, true);
+  assert.equal(P._pickStations([fav(1), fav(1)]).more, false);
+  assert.equal(P._suggestedName("favorites", null, new Date(2026, 11, 28).getTime()), "Favorite stations, 28 Dec");
+});
+
+test("Create playlist from favorites: one request a station, 30 songs each, what was left out, then play and save", async () => {
+  const many = Array.from({ length: 50 }, (_, i) => play("A" + i, "T" + i, at));
+  const h = await start({
+    seed: { favorites: [fav(1), fav(2), fav(3), fav(4), fav(5, { uuid: null, name: "My <b>own</b>" })] },
+    respond: histories({ "uuid-1": many, "uuid-2": [play("Station 2", "Best hits", at), play("a0", "t0", at), play("B", "One", at), play("Station 2", "Best hits", at)], "uuid-4": [] }),
+  });
+  await flush();
+  assert.equal(asked(h).length, 0, "nothing is asked before the page opens");
+  await h.act("make-playlist", { source: "favorites" });
+  assert.deepEqual(asked(h), [1, 2, 3, 4].map((n) => "https://radio.viboplr.com/json/stations/uuid-" + n + "/history?limit=50"));
+  assert.equal(h.list().items.length, 31);
+  assert.deepEqual(h.list().items.slice(0, 3).map((i) => i.title), ["T0", "One", "T1"]);
+  assert.equal(find(h.view, "toolbar").status, "31 songs from 2 stations");
+  const text = JSON.stringify(findAll(h.view, "text"));
+  assert.match(text, /Left out: Station 3 \(the radio service keeps no list/);
+  assert.match(text, /Left out: Station 4 \(no songs named/);
+  assert.match(text, /Left out: My &lt;b&gt;own/);
+  assert.match(text, /A station slogan was removed/);
+  // Play, without saving.
+  await h.act("make-play");
+  assert.equal(h.calls[0].tracks.length, 31);
+  assert.deepEqual(h.calls[0].tracks[1], { title: "One", artist_name: "B", kind: "audio" });
+  await h.act("play-made", { itemId: "made:1" });
+  assert.deepEqual(h.calls[1].tracks.map((t) => t.title), ["One"]);
+  assert.equal(h.savedPlaylists.length, 0);
+  // Save, under the name typed.
+  assert.match(find(h.view, "text-input").value, /^Favorite stations, \d+ [A-Z][a-z]{2}$/);
+  await h.act("make-name", { value: " Mine " });
+  await h.act("make-save");
+  assert.equal(h.savedPlaylists[0].name, "Mine");
+  assert.equal(h.savedPlaylists[0].description, "What Station 1, Station 2 played");
+  assert.deepEqual(h.savedPlaylists[0].tracks[1], { title: "One", artistName: "B" });
+  assert.match(JSON.stringify(h.view), /Saved to Playlists as “Mine”/);
+  assert.equal(asked(h).length, 4);
+  await h.act("close-maker");
+  assert.ok(!JSON.stringify(h.view).includes("Create a playlist"));
+});
+
+test("Create playlist: a refused permission saves nothing and leaves the songs to play", async () => {
+  const h = await start({ seed: { favorites: [fav(1)] }, respond: histories({ "uuid-1": [play("A", "One", at)] }) });
+  h.savePlaylist = async () => { throw new Error("Permission denied: plugin \"live-radio\" needs \"library:write\" to call api.playlists.save — the user didn't allow it"); };
+  await h.act("make-playlist", { source: "favorites" });
+  await h.act("make-save");
+  assert.match(JSON.stringify(h.view), /wasn't allowed to save playlists/);
+  assert.equal(button(h, "make-save").disabled, false);
+  await h.act("make-play");
+  assert.equal(h.calls[0].tracks.length, 1);
+});
+
+test("Create playlist: a busy service keeps the songs read, isn't asked for a minute, then only for the rest", async () => {
+  await withClock(async (advance) => {
+    let busy = true;
+    const h = await start({
+      seed: { favorites: Array.from({ length: 10 }, (_, i) => fav(i + 1)) },
+      respond: (u) => (busy && u.includes("/history") && !u.includes("uuid-1/") ? { __status: 429 } : histories({ "uuid-1": [play("A", "One", at)], "uuid-2": [play("B", "Two", at)] })(u)),
+    });
+    await h.act("make-playlist", { source: "favorites" });
+    assert.equal(asked(h).length, 5, "the second half isn't sent after a refusal");
+    assert.match(JSON.stringify(h.view), /Not read: Station 2, .*Station 10\. The radio service is busy/);
+    assert.equal(h.list().items.length, 1);
+    busy = false;
+    await h.act("make-retry");
+    assert.equal(asked(h).length, 5, "too soon");
+    advance(61000);
+    await h.act("make-retry");
+    assert.equal(asked(h).length, 14);
+    assert.equal(asked(h).filter((u) => u.includes("uuid-1/")).length, 1);
+    assert.deepEqual(h.list().items.map((x) => x.title), ["One", "Two"]);
+    assert.equal(button(h, "make-retry"), undefined);
+  });
+});
+
+test("Create playlist: stations without history make room for the next ones", async () => {
+  const h = await start({
+    seed: { favorites: Array.from({ length: 12 }, (_, i) => fav(i + 1)) },
+    respond: histories({ "uuid-1": [play("A", "One", at)], "uuid-12": [play("L", "Twelve", at)] }),
+  });
+  await h.act("make-playlist", { source: "favorites" });
+  assert.equal(asked(h).length, 10);
+  assert.equal(find(h.view, "button").action, "make-next");
+  await h.act("make-next");
+  assert.equal(asked(h).length, 12, "only the two new ones are asked");
+  assert.deepEqual(h.list().items.map((x) => x.title), ["One", "Twelve"]);
+  assert.match(JSON.stringify(h.view), /Left out: Station 2, /);
+  assert.equal(find(h.view, "button"), null);
+  assert.deepEqual((await h.shelves.playlists(20)).items.map((c) => c.id), ["favorites", "station:uuid-1", "station:uuid-12"]);
+});
+
+test("Create playlist: a station no longer followed keeps its card while it has songs", async () => {
+  const h = await start({ seed: { favorites: [fav(1)] }, respond: histories({ "uuid-1": { monitored: false, plays: [play("A", "One", at)] } }) });
+  await h.act("make-playlist", { source: "favorites" });
+  assert.equal(h.list().items.length, 1);
+  assert.equal((await h.shelves.playlists(20)).items.length, 2);
+});
+
+test("Create playlist: the minute's stats save doesn't redraw while a name is typed", async () => {
+  await withClock(async (advance) => {
+    const h = await start({ seed: { favorites: [fav(1)] }, respond: histories({ "uuid-1": [play("A", "One", at)] }) });
+    await h.act("make-playlist", { source: "favorites" });
+    h.current = { is_live: true, path: "https://s.example/1", title: "Station 1" };
+    h.isPlaying = true;
+    h.P._tickListening();
+    const drawn = h.view;
+    for (let i = 0; i < 8; i++) { advance(15000); h.P._tickListening(); }
+    await flush();
+    assert.ok(h.kv.get("listening")["uuid-1"].secs > 0);
+    assert.equal(h.view, drawn);
+  });
+});
+
+test("Create playlist: an outage says so; stations without history say there is nothing to save", async () => {
+  const down = await start({ seed: { favorites: [fav(1)] }, respond: (u) => (u.includes("/history") ? new Error("offline") : []) });
+  await down.act("make-playlist", { source: "favorites" });
+  assert.match(JSON.stringify(down.view), /Couldn't reach the radio service/);
+  assert.ok(!JSON.stringify(down.view).includes("nothing to make a playlist from"));
+  const none = await start({ seed: { favorites: [fav(1)] }, respond: histories({}) });
+  await none.act("make-playlist", { source: "favorites" });
+  assert.match(JSON.stringify(none.view), /nothing to make a playlist from/);
+  assert.equal(button(none, "make-save"), undefined);
+  await none.act("make-save");
+  assert.equal(none.savedPlaylists.length, 0);
+});
+
+test("Create playlist from one station and from the most listened, keeping a typed name", async () => {
+  const month = loadPlugin()._monthKey(Date.now());
+  const h = await start({
+    seed: { favorites: [fav(1)], listening: { "uuid-2": { uuid: "uuid-2", name: "Station 2", url: "https://s.example/2", secs: 9000, months: { [month]: 9000 } } } },
+    respond: histories({ "uuid-1": [play("A", "One", at)], "uuid-2": [play("B", "Two", at)] }),
+  });
+  await h.act("playlist", { itemId: "uuid-1" });
+  await h.act("make-playlist", button(h, "make-playlist").data);
+  assert.match(find(h.view, "text-input").value, /^Station 1, /);
+  assert.deepEqual(find(h.view, "select").options.map((o) => o.value), ["favorites", "month", "all", "station"]);
+  await h.act("make-source", { value: "month" });
+  assert.match(find(h.view, "text-input").value, /^Most listened this month, /);
+  assert.deepEqual(h.list().items.map((i) => i.title), ["Two"]);
+  await h.act("make-name", { value: "Mine" });
+  await h.act("make-source", { value: "station" });
+  assert.equal(find(h.view, "text-input").value, "Mine");
+  assert.deepEqual(h.list().items.map((i) => i.title), ["One"]);
+  // Back is the station's page again, and a tab leaves both.
+  await h.act("close-maker");
+  assert.equal(find(h.view, "toolbar").title, "What Station 1 played");
+  await h.act("make-playlist", { source: "station" });
+  await h.act("set-tab", { tabId: "stations" });
+  assert.ok(!JSON.stringify(h.view).includes("Create a playlist"));
+});
+
+test("Create playlist: a station you renamed still loses its slogan", async () => {
+  const h = await start({
+    seed: { favorites: [fav(1, { name: "Rock at work", ownName: true })] },
+    respond: (u) => (u.includes("byuuid") ? [row(1, { name: "Virgin Radio Italy" })]
+      : histories({ "uuid-1": [play("Virgin Radio", "Style Rock", at), play("Muse", "Uprising", at), play("Virgin Radio", "Style Rock", at)] })(u)),
+  });
+  await flush();
+  await h.act("make-playlist", { source: "favorites" });
+  assert.deepEqual(h.list().items.map((i) => i.title), ["Uprising"]);
+});
+
+test("Create playlist: a station renamed just now loses its slogan too", async () => {
+  const h = await start({
+    seed: { favorites: [fav(1, { name: "Virgin Radio Italy" })] },
+    respond: histories({ "uuid-1": [play("Virgin Radio", "Style Rock", at), play("Muse", "Uprising", at), play("Virgin Radio", "Style Rock", at)] }),
+  });
+  await h.act("edit", { itemId: "uuid-1" });
+  await h.act("edit-name", { value: "Rock at work" });
+  await h.act("edit-save");
+  await h.act("make-playlist", { source: "favorites" });
+  assert.deepEqual(h.list().items.map((x) => x.title), ["Uprising"]);
+});
+
+test("Radio Playlists shelf: cards ask nothing until played; a click opens the page", async () => {
+  const h = await start({
+    seed: { favorites: [fav(1), fav(2), fav(3, { uuid: null })] },
+    respond: histories({ "uuid-1": [play("A", "One", at)] }),
+  });
+  await flush();
+  const shelf = await h.shelves.playlists(20);
+  assert.deepEqual(shelf.items.map((c) => c.id), ["favorites", "station:uuid-1", "station:uuid-2"]);
+  assert.ok(shelf.items.every((c) => c.tracks.length === 0));
+  assert.equal(asked(h).length, 0);
+  assert.deepEqual(await h.resolvePlay.playlists(shelf.items[0]), [{ title: "One", artist_name: "A", kind: "audio" }]);
+  await assert.rejects(h.resolvePlay.playlists(shelf.items[2]), /no list of what it played/);
+  // Known now to have no history: no card next time.
+  assert.deepEqual((await h.shelves.playlists(20)).items.map((c) => c.id), ["favorites", "station:uuid-1"]);
+  h.itemClick.playlists(shelf.items[1]);
+  await flush();
+  assert.deepEqual(h.navigated, ["radio"]);
+  assert.equal(find(h.view, "select").value, "station");
+  assert.deepEqual(h.list().items.map((i) => i.title), ["One"]);
+  const empty = await start();
+  assert.deepEqual(await empty.shelves.playlists(20), { status: "empty" });
+  const busy = await start({ seed: { favorites: [fav(1)] }, respond: (u) => (u.includes("/history") ? { __status: 429 } : []) });
+  await assert.rejects(busy.resolvePlay.playlists({ id: "favorites" }), /busy/);
+});
+
+test("manifest: saving playlists is an optional permission with a reason, and the shelf is declared", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"));
+  assert.ok(manifest.optionalPermissions.includes("library:write"));
+  assert.ok(!manifest.permissions.includes("library:write"));
+  assert.ok(manifest.permissionReasons["library:write"].length <= 160);
+  assert.ok(manifest.contributes.homeShelves.some((s) => s.id === "playlists" && s.displayKind === "playlist-cards"));
+  assert.match(manifest.contributes.assistant.instructions, /make a playlist.*list_stations.*station_playlist/);
 });

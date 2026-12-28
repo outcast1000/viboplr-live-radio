@@ -25,6 +25,17 @@
   each song playable by name. From the ♫ button on a station, or right-click a
   station in Vibo's queue or player bar. Kept for the stations the radio service
   follows; any other one shows what is on air now.
+- **Create playlist…** (under Favorites, under Most listened, and on What it
+  played): the last 30 songs of each of your favorite stations, of the ones you
+  listen to most, or of one station, as a list you can play or save to Vibo's
+  Playlists. It takes at most 10 stations, mixes them and lists a song once. Slogans
+  that a station sends as if they were songs are removed when they repeat.
+  Stations the radio service keeps no list for are left out, and named. Songs
+  are saved by title and artist, so Vibo plays them from your library or your
+  streaming plugins. Saving always makes a new playlist.
+- **Radio Playlists** on Vibo's Home: the same lists as cards, for your favorites,
+  this month's most listened stations and each favorite. Play one, or click it
+  to see its songs and save it.
 - **Add a station…** by its address (a stream, or a `.pls` / `.m3u` file). An
   address the directory knows gets the station's name, logo, country and tags.
 - **More like this** on any station with tags: other stations sharing them.
@@ -74,7 +85,8 @@ What stations are playing comes from the Viboplr Radio service
 It is sent the directory ids of the stations on screen, at most every two
 minutes and only while you use the radio (the On air tab asks for its whole
 list, which names nothing of yours), the id of a station whose
-playlist you open, and the song or artist you search for by airplay. Nothing from your library is sent to it. The station itself is played straight from its own server. The list
+playlist you open, the ids of the stations (at most 10) you make a playlist
+from, or whose Radio Playlists card you play, and the song or artist you search for by airplay. Nothing from your library is sent to it. The station itself is played straight from its own server. The list
 of songs heard stays on this computer.
 
 ## Permissions
@@ -87,6 +99,10 @@ of songs heard stays on this computer.
 | `playback:control` | Play the station you picked |
 | `playback:read` | Keep the list of songs heard |
 | `network:*` (asked only when needed) | Read a `.pls` / `.m3u` file you add |
+| `library:write` (asked only when needed) | Save a playlist you make from your stations |
+
+Vibo asks for the two optional ones together, the first time either is needed.
+Everything else works without them.
 
 ## Development
 
