@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Create playlists from what your stations played.** **Create playlist…** (under Favorites, under Most listened, and on **What it played**) takes the last 30 songs of each station, at most 10 stations, mixes them and lists each song once. Look the list over, play it, or save it to Vibo's Playlists under a name of your own.
+- Station slogans sent as songs ("Virgin Radio – Style Rock") are removed when they repeat. Stations the radio service keeps no list for are left out and named.
+- Vibo's Home gets a third shelf, **Radio Playlists**: a mix of your favorite stations, one of this month's most listened, and a card for each favorite. Nothing is asked of the radio service until you play or open one.
+- Saving asks for a new optional permission, **Change your library**, the first time. Seeing and playing the songs works without it.
+- AI assistants are told how to make a playlist from your stations with **list_stations** and **station_playlist**.
+
 ## 0.10.0
 
 - **Put your favorite stations in your order.** **Arrange** under Favorites moves a station to the top, up or down, and **Favorite Radios** on Vibo's Home follows: with more than 20 favorites, the first 20 are the ones it shows. Before, favorites stayed in the order you starred them, and the newest never reached Home.
