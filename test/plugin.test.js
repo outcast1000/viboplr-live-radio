@@ -2085,3 +2085,65 @@ test("manifest: saving playlists is an optional permission with a reason, and th
   assert.ok(manifest.contributes.homeShelves.some((s) => s.id === "playlists" && s.displayKind === "playlist-cards"));
   assert.match(manifest.contributes.assistant.instructions, /make a playlist.*list_stations.*station_playlist/);
 });
+
+test("a credit's first artist: split like Vibo does, never on \"and\" or \"+\"", () => {
+  const P = loadPlugin();
+  const first = P._firstCreditedArtist;
+  assert.equal(first("Radiohead"), "Radiohead");
+  assert.equal(first("  Goat, MC Yallah "), "Goat");
+  assert.equal(first("Daft Punk feat. Pharrell Williams"), "Daft Punk");
+  assert.equal(first("Jay-Z ft Kanye West"), "Jay-Z");
+  assert.equal(first("Calvin Harris & Dua Lipa"), "Calvin Harris");
+  assert.equal(first("Skrillex x Diplo"), "Skrillex");
+  assert.equal(first("Pet Shop Boys with Dusty Springfield"), "Pet Shop Boys");
+  assert.equal(first("A / B; C"), "A");
+  assert.equal(first("Simon and Garfunkel"), "Simon and Garfunkel");
+  assert.equal(first("Hall + Oates"), "Hall + Oates");
+  assert.equal(first("Xxyxx"), "Xxyxx", "an x inside a name is not a separator");
+  assert.equal(first(""), "");
+  assert.equal(first(null), "");
+  // What a menu target names.
+  assert.equal(P._artistOfTarget({ kind: "track", title: "Halo", artistName: "Beyonc\u00e9 feat. Jay-Z" }), "Beyonc\u00e9");
+  assert.equal(P._artistOfTarget({ kind: "artist", artistName: "Miles Davis" }), "Miles Davis");
+  assert.equal(P._artistOfTarget({ kind: "track", title: "Untitled" }), "");
+  assert.equal(P._artistOfTarget({ kind: "track", title: "X", artistName: "!" }), "", "too short to search");
+  assert.equal(P._artistOfTarget(null), "");
+});
+
+test("the track and artist menus offer \"Radios playing this artist\"", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"));
+  const item = manifest.contributes.contextMenuItems.find((i) => i.id === "radios-playing-artist");
+  assert.ok(item, "declared in the manifest");
+  assert.equal(item.label, "Radios playing this artist", "no plugin name: the host adds it");
+  assert.deepEqual(item.targets, ["track", "artist"]);
+  assert.equal(item.action, undefined, "not a shared action");
+});
+
+test("\"Radios playing this artist\" opens On air searching the first credited artist", async () => {
+  const h = await start({
+    respond: (u) => {
+      if (u.endsWith("/json/onair")) return AIR;
+      if (u.includes("/json/search/stations")) return { stations: [] };
+      return [];
+    },
+  });
+  const run = async (target) => { h.menuActions["radios-playing-artist"](target); await flush(); };
+  assert.equal(typeof h.menuActions["radios-playing-artist"], "function");
+  // No artist: nothing happens.
+  await run({ kind: "track", title: "Untitled" });
+  assert.deepEqual(h.navigated, []);
+  await run({ kind: "track", title: "Get Lucky", artistName: "Daft Punk feat. Pharrell Williams" });
+  assert.deepEqual(h.navigated, ["radio"]);
+  const box = find(h.view, "search-input");
+  assert.equal(box.value, "Daft Punk");
+  assert.match(box.stateKey, /^onair:/);
+  assert.ok(h.urls.some((u) => u.endsWith("/json/onair")), "the On air list loads");
+  await sleep(50);
+  await flush();
+  assert.ok(h.urls.some((u) => u.includes("radio.viboplr.com/json/search/stations?q=Daft%20Punk&")), "and asks who played the artist");
+  // An artist page's menu: the same, and the box shows the new name.
+  await run({ kind: "artist", artistName: "Miles Davis" });
+  assert.deepEqual(h.navigated, ["radio", "radio"]);
+  assert.equal(find(h.view, "search-input").value, "Miles Davis");
+  assert.notEqual(find(h.view, "search-input").stateKey, box.stateKey, "a new key, so the box shows it");
+});

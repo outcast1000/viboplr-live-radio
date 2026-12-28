@@ -18,6 +18,9 @@
   either half). Every other station row also starts with the song it is playing now —
   from the [Viboplr Radio service](https://radio.viboplr.com) for directory
   stations, from the stream itself for the one you're listening to.
+- **Radios playing this artist**: right-click a song or an artist anywhere in
+  Vibo to open On air searching that artist (the first one, for a song by
+  several).
 - **Radio airplay** in Cmd/Ctrl+K: type a song or an artist and get the
   stations playing it now, then the ones that played it lately, with room kept
   for both.
