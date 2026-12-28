@@ -46,6 +46,16 @@
         ]
       }
     ],
+    "contextMenuItems": [
+      {
+        "id": "radios-playing-artist",
+        "label": "Radios playing this artist",
+        "targets": [
+          "track",
+          "artist"
+        ]
+      }
+    ],
     "homeShelves": [
       {
         "id": "favorites",

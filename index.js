@@ -695,6 +695,29 @@ function songQueryOk(query) {
   return trim(query).replace(/[\s!-\/:-@\[-`{-~]/g, "").length >= 2;
 }
 
+// How Vibo splits a credit into artists (its splitArtistCredit): never "and"
+// or "+", which sit inside band names.
+var CREDIT_SEPARATORS = /\s*(?:,|;|\/|&|\s(?:feat\.?|ft\.?|featuring|with|vs\.?|x)\s)\s*/i;
+
+/** The first artist a credit names that is long enough to search
+ *  ("Goat, MC Yallah" → "Goat", "X, Clean Bandit" → "Clean Bandit"); the
+ *  whole credit when it names one, "" for none. */
+function firstCreditedArtist(credit) {
+  var whole = trim(credit);
+  if (!whole) return "";
+  var parts = whole.split(CREDIT_SEPARATORS).map(trim).filter(songQueryOk);
+  return parts.length ? parts[0] : whole;
+}
+
+/** The artist a menu target names: a track's first credited artist, or an
+ *  artist page's name whole (it is one artist: "AC/DC", "Earth, Wind & Fire").
+ *  "" when there is none worth searching for. */
+function artistOfTarget(target) {
+  if (!target) return "";
+  var artist = target.kind === "artist" ? trim(target.artistName || target.title) : firstCreditedArtist(target.artistName);
+  return songQueryOk(artist) ? artist : "";
+}
+
 /** `kind` is "now" (on air now) or "plays" (played this week). `q` matches the
  *  artist and the title; every word has to. */
 function songSearchPath(kind, query, limit) {
@@ -1075,6 +1098,10 @@ var CLASSIFY_GAP_MS = 15 * 1000;
 // shows only what is on air (`now`).
 var playlist = { station: null, plays: [], more: false, before: null, loading: false, error: null, followed: true, now: null, seq: 0 };
 var MENU_PLAYLIST = "menu-playlist";
+// Vibo's track and artist menus: "Radios playing this artist", declared in
+// manifest.json (the label can't name the artist: a menu is built without
+// asking the plugin).
+var MENU_ARTIST = "radios-playing-artist";
 // The Create playlist page, drawn over whatever opened it. `source` is
 // "favorites", "month", "all" (most listened) or "station" (`station`);
 // `readings` holds what each station's history gave, by directory id, so
@@ -1541,6 +1568,17 @@ async function fetchAir() {
   }
   air.loading = false;
   render();
+}
+
+/** Opens the On air tab searching `query` (a song or an artist), with the
+ *  box showing it. */
+function openOnAir(query) {
+  air.query = query;
+  air.genre = "";
+  air.shown = AIR_PAGE;
+  air.inputKey++;
+  openTab("onair");
+  scheduleFound(0);
 }
 
 /** Asks which stations play the On air filter now or played it this week,
@@ -3051,13 +3089,7 @@ function registerActions() {
     if (AIR_SHOWS.indexOf(show) >= 0) { air.show = show; air.shown = AIR_PAGE; render(); }
   });
   on("open-onair", function (d) {
-    var query = trim(d && (d.query || (d.data && d.data.query)));
-    air.query = query;
-    air.genre = "";
-    air.shown = AIR_PAGE;
-    air.inputKey++;
-    openTab("onair");
-    scheduleFound(0);
+    openOnAir(trim(d && (d.query || (d.data && d.data.query))));
   });
   on("similar", withStation(showSimilar));
   on("playlist", withStation(openPlaylist));
@@ -3544,6 +3576,13 @@ async function activate(hostApi) {
       openEdit(station);
       if (api.ui && typeof api.ui.navigateToView === "function") api.ui.navigateToView(VIEW);
     });
+    api.contextMenu.onAction(MENU_ARTIST, function (target) {
+      var artist = artistOfTarget(target);
+      if (!artist) return;
+      used();
+      openOnAir(artist);
+      if (api.ui && typeof api.ui.navigateToView === "function") api.ui.navigateToView(VIEW);
+    });
     api.contextMenu.onAction(MENU_PLAYLIST, function (target) {
       used();
       showPlaylistOf(stationFromTarget(target)).catch(function (e) {
@@ -3706,6 +3745,8 @@ return {
   _describeMatch: describeMatch,
   _formatAgo: formatAgo,
   _songQueryOk: songQueryOk,
+  _firstCreditedArtist: firstCreditedArtist,
+  _artistOfTarget: artistOfTarget,
   _songSearchPath: songSearchPath,
   _sortFavorites: sortFavorites,
   _placeAt: placeAt,
