@@ -81,7 +81,7 @@
           "categories": [
             "catalog"
           ],
-          "description": "Search the Radio Browser station directory. Combine query (station name), genre (a tag such as \"jazz\"), country (ISO code) and order, or pass similarTo (a station id) for stations sharing its tags. Results are working streams only.",
+          "description": "Search the Radio Browser station directory. Combine query (station name), genre (a tag such as \"jazz\"), country (ISO code), region, language, minBitrateKbps and order, or pass similarTo (a station id) for stations sharing its tags. Results are working streams only.",
           "inputSchema": {
             "type": "object",
             "properties": {
@@ -96,6 +96,18 @@
               "country": {
                 "type": "string",
                 "description": "Two-letter ISO 3166-1 code, e.g. \"GR\""
+              },
+              "region": {
+                "type": "string",
+                "description": "A state or region of that country, by its local name: \"Bayern\" (not \"Bavaria\"), \"California\". Needs country"
+              },
+              "language": {
+                "type": "string",
+                "description": "The language spoken, by its English name in full, e.g. \"greek\". Many stations don't say theirs, so country can find more"
+              },
+              "minBitrateKbps": {
+                "type": "number",
+                "description": "Only stations of at least this bitrate, e.g. 192. Stations with no known bitrate are left out"
               },
               "order": {
                 "type": "string",

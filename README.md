@@ -1,7 +1,8 @@
 # Live Radio — internet radio for Vibo
 
 - **Discover**: search the [Radio Browser](https://www.radio-browser.info)
-  community directory by name, genre and country.
+  community directory by name, genre, language, country, region (once a country
+  is picked) and minimum bitrate. The country and the language are remembered.
 - **Home**: your favorites and what you played recently, then **For you** —
   stations in the genres your library is tagged with most, and the genres of
   the stations you play — and the most played stations today (in your country,
