@@ -1265,13 +1265,14 @@ const stationHit = (uuid, { onAir = false, plays = 0, last = null, now = null } 
 
 test("stations by what they play: one answer, on air or played earlier, each with its count and what it's on now", () => {
   const P = loadPlugin();
-  const now = Date.now();
-  const matches = P._stationMatches({ stations: [
+  const answer = { stations: [
     stationHit("x", { onAir: true, plays: 3, now: ["Daft Punk", "Get Lucky"], last: ["Daft Punk", "Get Lucky", 60000] }),
     stationHit("y", { plays: 2, last: ["Daft Punk", "One More Time", 2 * 3600000], now: ["ABBA", "SOS"] }),
     stationHit("z", { plays: 1, last: ["Daft Punk", "Da Funk", 5 * 3600000] }),
     stationHit("j", { onAir: true, now: null }),
-  ] }, now);
+  ] };
+  const now = Date.now(); // after the answer, whose times count back from its own clock
+  const matches = P._stationMatches(answer, now);
   assert.deepEqual(matches.map((m) => m.uuid), ["x", "y", "z"], "a station with no song to show is left out");
   assert.deepEqual(matches.map((m) => P._describeMatch(m.match, now)), [
     "On air now: Daft Punk \u2013 Get Lucky \u00b7 3\u00d7 this week",
