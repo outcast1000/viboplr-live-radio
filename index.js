@@ -110,6 +110,19 @@ var AIR_SORTS = [
   { value: "name", label: "Station name" }
 ];
 
+// Discover's Quality menu: the least bitrate, as the directory takes it.
+var QUALITIES = [
+  { value: "", label: "Any quality" },
+  { value: "128", label: "128 kbps or more" },
+  { value: "192", label: "192 kbps or more" },
+  { value: "320", label: "320 kbps or more" }
+];
+// Languages whose name is inside another's: "malay" is in "malayalam" and
+// "pali" in "nepali", so these two are asked for exactly.
+var EXACT_LANGUAGES = ["malay", "pali"];
+// Languages with a name as short as a code; any other three letters are a code.
+var SHORT_LANGUAGES = ["ewe", "lao", "twi"];
+
 var ORDERS = [
   { value: "clickcount", label: "Most played" },
   { value: "clicktrend", label: "Trending" },
@@ -433,7 +446,40 @@ function searchPath(filters, offset, limit) {
     if (filters.genre) q.push("tag=" + encodeURIComponent(filters.genre));
   }
   if (filters.country) q.push("countrycode=" + encodeURIComponent(filters.country));
+  // Exact, or "Virginia" also finds West Virginia; case and accents don't matter.
+  if (filters.region) q.push("state=" + encodeURIComponent(filters.region), "stateExact=true");
+  // Loose on purpose: "english" also finds "american english".
+  if (filters.language) q.push("language=" + encodeURIComponent(filters.language));
+  if (EXACT_LANGUAGES.indexOf(filters.language) >= 0) q.push("languageExact=true");
+  if (filters.minBitrate) q.push("bitrateMin=" + encodeURIComponent(filters.minBitrate));
   return "/json/stations/search?" + q.join("&");
+}
+
+function capitalized(s) {
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function byLabel(a, b) {
+  return a.label.localeCompare(b.label);
+}
+
+/** The directory's languages as menu options. People type them in ("español
+ *  mexico"), so only the ones it knows a language code for. */
+function languageOptions(rows) {
+  return (Array.isArray(rows) ? rows : [])
+    .filter(function (l) { return l && l.iso_639 && trim(l.name); })
+    .map(function (l) { return { value: trim(l.name), label: capitalized(trim(l.name)) }; })
+    .sort(byLabel);
+}
+
+/** A country's regions as menu options, small ones too: Cork has one station.
+ *  The value is the name as listed: the
+ *  directory only finds its own spelling ("Bayern", not "Bavaria"). */
+function regionOptions(rows) {
+  return (Array.isArray(rows) ? rows : [])
+    .filter(function (r) { return r && trim(r.name); })
+    .map(function (r) { return { value: String(r.name), label: trim(r.name) }; })
+    .sort(byLabel);
 }
 
 /** A .pls / .m3u is a list of addresses, not audio. (.m3u8 is a stream.) */
@@ -832,10 +878,13 @@ var recents = [];
 var offered = [];
 var heard = [];
 var countries = [];
+var languages = [];
+// The regions of one country: used only while that country is the one picked.
+var regions = { country: "", list: [] };
 var tab = "stations";
 // `similar` ({ id, name, tags }) replaces name and genre with "stations like
 // this one" until the user searches or picks a genre.
-var filters = { query: "", country: "", genre: "", order: "clickcount", similar: null };
+var filters = { query: "", country: "", region: "", language: "", minBitrate: "", genre: "", order: "clickcount", similar: null };
 var refreshedAt = 0;
 // `seq` outdates answers to a search the user has already changed.
 var results = { stations: [], offset: 0, more: false, loading: false, error: null, started: false, seq: 0 };
@@ -951,7 +1000,10 @@ async function directory(path) {
   }
 }
 
-async function search(append) {
+/** `widened`: "More like this" found little and asks again with one tag. Any
+ *  other new search starts from all its tags: the filters may have changed. */
+async function search(append, widened) {
+  if (filters.similar && !append && !widened) filters.similar.tags = filters.similar.allTags;
   var seq = ++results.seq;
   var offset = append ? results.offset : 0;
   results.loading = true;
@@ -965,7 +1017,7 @@ async function search(append) {
     var like = filters.similar;
     if (like && !append && like.tags.length > 1 && (Array.isArray(rows) ? rows.length : 0) < SIMILAR_MIN) {
       like.tags = like.tags.slice(0, 1);
-      return search(false);
+      return search(false, true);
     }
     var found = toStations(rows);
     if (like) found = found.filter(function (s) { return s.id !== like.id; });
@@ -994,6 +1046,50 @@ async function loadCountries() {
   } catch (e) {
     console.error("Couldn't load the country list:", e);
   }
+}
+
+async function loadLanguages() {
+  if (languages.length) return;
+  try {
+    languages = languageOptions(await directory("/json/languages?hidebroken=true"));
+    render();
+  } catch (e) {
+    console.error("Couldn't load the language list:", e);
+  }
+}
+
+/** The picked country's regions. An answer for a country the user has left is dropped. */
+async function loadRegions() {
+  var country = filters.country;
+  if (!country || regions.country === country) return;
+  try {
+    var rows = await directory("/json/states/" + encodeURIComponent(country) + "/?hidebroken=true");
+    if (country !== filters.country) return;
+    regions = { country: country, list: regionOptions(rows) };
+    render();
+  } catch (e) {
+    console.error("Couldn't load the regions of " + country + ":", e);
+  }
+}
+
+/** What Discover's menus offer. Each one loads, and fails, on its own. */
+function loadMenus() {
+  loadCountries();
+  loadLanguages();
+  loadRegions();
+}
+
+function setCountry(code) {
+  if (code === filters.country) return;
+  filters.country = code;
+  filters.region = "";
+  save("country", code);
+  suggest.at = 0; // "Popular in …" follows the country
+}
+
+function setLanguage(name) {
+  filters.language = name;
+  save("language", name);
 }
 
 /** The tags of your library, or none when this host or device can't say. */
@@ -1749,13 +1845,14 @@ async function listedAt(urls) {
 function showSimilar(station) {
   if (!station.tags || !station.tags.length) return;
   closePlaylist();
-  filters.similar = { id: station.id, name: station.name, tags: station.tags.slice(0, 2) };
+  var tags = station.tags.slice(0, 2);
+  filters.similar = { id: station.id, name: station.name, tags: tags, allTags: tags };
   filters.query = "";
   filters.genre = "";
   tab = "discover";
   confirmClear = false;
   search(false);
-  loadCountries();
+  loadMenus();
 }
 
 /** The station a stream address (or a .pls / .m3u file) plays. Throws when a
@@ -2125,16 +2222,39 @@ function homeTab() {
   return out;
 }
 
+/** Why Discover found nothing, with a way out when filters are in the way. */
+function nothingFound() {
+  var narrowed = !!(filters.genre || filters.country || filters.region || filters.language || filters.minBitrate);
+  var text;
+  if (filters.similar) text = "No other stations share these tags" + (narrowed ? " and match your filters" : "") + ".";
+  else if (narrowed) text = (filters.query ? "No station called that matches" : "No station matches") + " your filters. Try others, or clear them.";
+  else text = "No station is called that. Try another name.";
+  if (filters.language) text += " Many stations don't say their language: try "
+    + (filters.country ? "without it." : "a country instead.");
+  var out = [{ type: "text", content: "<p>" + text + "</p>" }];
+  if (narrowed) out.push({ type: "button", label: "Clear filters", action: "clear-filters", variant: "secondary" });
+  return out;
+}
+
 function discoverTab() {
-  var option = function (g) { return { value: g, label: g.charAt(0).toUpperCase() + g.slice(1) }; };
+  var option = function (g) { return { value: g, label: capitalized(g) }; };
+  // A remembered language is shown even while, or when, the list isn't there.
+  var known = !filters.language || languages.some(function (l) { return l.value === filters.language; });
+  var languageMenu = [{ value: "", label: "Any language" }].concat(known ? [] : [option(filters.language)], languages);
   var out = [
     { type: "search-input", placeholder: "Search stations by name", action: "search", value: filters.query, submitOnly: true, buttonLabel: "Search", stateKey: "discover" },
     { type: "layout", direction: "horizontal", children: [
       { type: "select", label: "Genre", action: "set-genre", value: filters.genre, options: [{ value: "", label: "Any genre" }]
         .concat((filters.genre && GENRES.indexOf(filters.genre) < 0 ? [filters.genre] : []).concat(GENRES).map(option)) },
-      { type: "select", label: "Country", action: "set-country", value: filters.country, options: [{ value: "", label: "Any country" }].concat(countries) },
+      { type: "select", label: "Language", action: "set-language", value: filters.language, options: languageMenu },
+      { type: "select", label: "Country", action: "set-country", value: filters.country, options: [{ value: "", label: "Any country" }].concat(countries) }
+    ].concat(filters.country ? [
+      { type: "select", label: "Region", action: "set-region", value: filters.region, options: [{ value: "", label: "Any region" }]
+        .concat(regions.country === filters.country ? regions.list : []) }
+    ] : [], [
+      { type: "select", label: "Quality", action: "set-quality", value: filters.minBitrate, options: QUALITIES },
       { type: "select", label: "Sort by", action: "set-order", value: filters.order, options: ORDERS }
-    ] }
+    ]) }
   ];
   if (filters.similar) {
     out.push({
@@ -2155,9 +2275,7 @@ function discoverTab() {
   } else if (results.loading) {
     out.push({ type: "loading", message: "Loading stations…" });
   } else if (!results.stations.length) {
-    out.push({ type: "text", content: filters.similar
-      ? "<p>No other stations share these tags" + (filters.country ? " in this country" : "") + ".</p>"
-      : "<p>No station is called that. Try another name, genre or country.</p>" });
+    out = out.concat(nothingFound());
   } else if (results.more) {
     out.push({ type: "button", label: "Show more", action: "more", variant: "secondary" });
   }
@@ -2359,7 +2477,7 @@ function openTab(next) {
   render();
   if (tab === "discover") {
     if (!results.started) search(false);
-    loadCountries();
+    loadMenus();
   } else if (tab === "onair") {
     loadAir(false);
   } else if (tab === "stations") {
@@ -2427,7 +2545,7 @@ function registerActions() {
     tab = "discover";
     confirmClear = false;
     search(false);
-    loadCountries();
+    loadMenus();
   });
   on("retry-suggestions", function () { loadSuggestions(true); });
   on("open-add", function () { form.open = true; form.error = null; render(); });
@@ -2473,13 +2591,23 @@ function registerActions() {
     if (songs.length) api.playback.playTracks(songs, 0);
   });
   on("set-country", function (d) {
-    filters.country = trim(d && d.value);
-    save("country", filters.country);
-    suggest.at = 0; // "Popular in …" follows the country
+    setCountry(trim(d && d.value));
+    search(false);
+    loadRegions();
+  });
+  // Not trimmed: the directory finds a region by its name as listed.
+  on("set-region", function (d) { filters.region = String((d && d.value) || ""); search(false); });
+  on("set-language", function (d) { setLanguage(trim(d && d.value)); search(false); });
+  on("set-quality", function (d) { filters.minBitrate = trim(d && d.value); search(false); });
+  on("clear-filters", function () {
+    filters.genre = "";
+    filters.minBitrate = "";
+    setCountry("");
+    setLanguage("");
     search(false);
   });
   on("set-order", function (d) { filters.order = trim(d && d.value) || "clickcount"; search(false); });
-  on("retry", function () { search(results.stations.length > 0); loadCountries(); });
+  on("retry", function () { search(results.stations.length > 0); loadMenus(); });
   on("more", function () { if (!results.loading) search(true); });
   on("play-station", function (d) {
     var station = findStation(rowIds(d)[0]) || stationByUrl(d);
@@ -2606,7 +2734,18 @@ async function findStationsTool(args) {
   }
   var country = trim(args.country).toUpperCase();
   if (country && !/^[A-Z]{2}$/.test(country)) throw new Error("country is a two-letter ISO 3166-1 code, e.g. \"GR\" or \"US\".");
-  var q = { query: trim(args.query), genre: trim(args.genre).toLowerCase(), country: country, order: order, similar: null };
+  var region = trim(args.region);
+  if (region && !country) throw new Error("region needs a country, e.g. country \"DE\" with region \"Bayern\".");
+  var language = trim(args.language).toLowerCase();
+  if (/^[a-z]{1,3}([-_]|$)/.test(language) && SHORT_LANGUAGES.indexOf(language) < 0) throw new Error("language is a language's English name, e.g. \"greek\", not a code.");
+  var minBitrate = args.minBitrateKbps === undefined || args.minBitrateKbps === null ? "" : args.minBitrateKbps;
+  if (minBitrate !== "" && !(typeof minBitrate === "number" && isFinite(minBitrate) && minBitrate > 0)) {
+    throw new Error("minBitrateKbps must be a number above 0, e.g. 192.");
+  }
+  var q = {
+    query: trim(args.query), genre: trim(args.genre).toLowerCase(), country: country, region: region, language: language,
+    minBitrate: minBitrate === "" ? "" : Math.ceil(minBitrate), order: order, similar: null
+  };
   var like = null;
   if (trim(args.similarTo)) {
     like = toolStation({ id: args.similarTo });
@@ -2869,6 +3008,7 @@ async function activate(hostApi) {
   recents = await load("recents", []);
   heard = await load("heard", []);
   filters.country = await load("country", "");
+  filters.language = await load("language", "");
   shelfPicks = await load("suggested", []);
   var savedStats = await load("listening", {});
   stats = savedStats && typeof savedStats === "object" && !Array.isArray(savedStats) ? savedStats : {};
@@ -3029,6 +3169,8 @@ return {
   _formatOffline: formatOffline,
   _version: VERSION,
   _searchPath: searchPath,
+  _languageOptions: languageOptions,
+  _regionOptions: regionOptions,
   _isPlaylistUrl: isPlaylistUrl,
   _firstStreamUrl: firstStreamUrl,
   _addHeard: addHeard,

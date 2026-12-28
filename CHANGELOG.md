@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Discover filters by language, region and quality.** **Language** finds, say, Greek stations anywhere, and is remembered like the country. **Region** ("Bayern", "California") shows once a country is picked. **Quality** asks for at least 128, 192 or 320 kbps. They work together with name, genre, country and sort order, and with **More like this**.
+- When nothing is found, **Clear filters** searches again without them, keeping the name you typed.
+- Many stations don't say their language, and some not their bitrate: those filters leave them out.
+- AI assistants: **find_stations** takes `language`, `region` and `minBitrateKbps`.
+
 ## 0.10.0
 
 - **Put your favorite stations in your order.** **Arrange** under Favorites moves a station to the top, up or down, and **Favorite Radios** on Vibo's Home follows: with more than 20 favorites, the first 20 are the ones it shows. Before, favorites stayed in the order you starred them, and the newest never reached Home.
