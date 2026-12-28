@@ -101,6 +101,14 @@ var MADE_STATIONS = 10;
 var MADE_SONGS = 30;
 var MADE_ROWS = 50;
 var MADE_AT_ONCE = 5;
+// What a station's history gave is used again this long, so switching between
+// Favorites and Most listened doesn't ask twice.
+var READING_MS = 5 * 60 * 1000;
+// After a "too many requests" nothing more is asked for this long: the radio
+// service blocks an address that keeps asking.
+var BUSY_MS = 60 * 1000;
+// A station the service keeps no history for is passed over this long.
+var UNFOLLOWED_MS = 24 * 60 * 60 * 1000;
 // What makes a "song" a slogan (see dropSlogans).
 var SLOGAN_MIN_PLAYS = 2;
 var SLOGAN_MAX_TITLES = 3;
@@ -808,17 +816,18 @@ function mixSongs(lists) {
 
 /** The stations a playlist is made from: the first MADE_STATIONS the directory
  *  lists. `unlisted` are the ones passed over on the way (added by address, so
- *  the radio service can't know them); `more` says others were left. */
-function pickStations(list) {
-  var picked = [], unlisted = [], seen = {}, more = false;
+ *  the radio service can't know them) and `silent` the ones `isSilent` says have
+ *  no history; `more` says others were left. */
+function pickStations(list, isSilent) {
+  var picked = [], unlisted = [], silent = [], seen = {}, more = false;
   list.forEach(function (s) {
     if (s.uuid && seen[s.uuid]) return;
     if (picked.length >= MADE_STATIONS) { more = more || !!s.uuid; return; }
     if (!s.uuid) { unlisted.push(s); return; }
     seen[s.uuid] = true;
-    picked.push(s);
+    (isSilent && isSilent(s) ? silent : picked).push(s);
   });
-  return { picked: picked, unlisted: unlisted, more: more };
+  return { picked: picked, unlisted: unlisted, silent: silent, more: more };
 }
 
 /** "Jazz FM, Rock FM and 3 more". */
@@ -1007,14 +1016,17 @@ var MENU_PLAYLIST = "menu-playlist";
 // null while it is the suggested one.
 function closedMaker(seq) {
   return {
-    open: false, source: "favorites", station: null, stations: [], unlisted: [], more: false,
+    open: false, source: "favorites", station: null, stations: [], unlisted: [], silent: [], more: false,
     readings: {}, songs: [], failed: [], loading: false, error: null,
     name: null, saving: false, status: null, statusVariant: "default", seq: seq
   };
 }
 var maker = closedMaker(0);
-// Stations the radio service said it keeps no history for: no Home card.
+// When the radio service said it keeps no history for a station, by directory
+// id (see isUnfollowed), and what the others gave lately: { at, reading }.
 var unfollowed = {};
+var recentReadings = {};
+var busyUntil = 0;
 // The directory's names of your stations, by directory id: a station you
 // renamed still sends its slogans under its own name.
 var listedNames = {};
@@ -1251,7 +1263,7 @@ function scheduleOnAir() {
     onAirTimer = null;
     if (!api || Date.now() - usedAt > ON_AIR_IDLE_MS) return;
     refreshOnAir();
-    if (tab === "onair" && !playlist.station) loadAir(false);
+    if (tab === "onair" && !playlist.station && !maker.open) loadAir(false);
     scheduleOnAir();
   }, ON_AIR_EVERY_MS);
 }
@@ -1501,23 +1513,36 @@ async function loadPlaylist(append) {
   render();
 }
 
-/** What each station played lately, one request per station, a few at a time:
- *  `{ station, reading }` or `{ station, error }`, in the order given. A
- *  reading is `{ followed, songs, slogans }`. Never rejects. */
-async function readStations(stations) {
+function isUnfollowed(station) {
+  return Date.now() - (unfollowed[station.uuid] || 0) < UNFOLLOWED_MS;
+}
+
+/** What each station played lately, at most one request per station, a few at a
+ *  time: `{ station, reading }` or `{ station, error }`, in the order given. A
+ *  reading is `{ followed, songs, slogans }`. Stops once `wanted` says no.
+ *  Never rejects. */
+async function readStations(stations, wanted) {
   var out = [];
   var read = async function (station) {
+    var recent = recentReadings[station.uuid];
+    if (recent && Date.now() - recent.at < READING_MS) return { station: station, reading: recent.reading };
+    if (Date.now() < busyUntil) return { station: station, error: { busy: true } };
     try {
       var page = await stationHistory(station.uuid, null, MADE_ROWS);
-      if (page.followed) delete unfollowed[station.uuid]; else unfollowed[station.uuid] = true;
+      // One followed until lately can still have songs.
+      if (page.followed || page.plays.length) delete unfollowed[station.uuid]; else unfollowed[station.uuid] = Date.now();
       var clean = dropSlogans(page.plays, [station.name, listedNames[station.uuid]].filter(Boolean));
-      return { station: station, reading: { followed: page.followed, songs: mixSongs([clean.songs]).slice(0, MADE_SONGS), slogans: clean.slogans } };
+      var reading = { followed: page.followed, songs: mixSongs([clean.songs]).slice(0, MADE_SONGS), slogans: clean.slogans };
+      recentReadings[station.uuid] = { at: Date.now(), reading: reading };
+      return { station: station, reading: reading };
     } catch (e) {
+      if (e && e.busy) busyUntil = Date.now() + BUSY_MS;
       console.error("Couldn't load what " + station.name + " played:", e);
       return { station: station, error: e };
     }
   };
   for (var i = 0; i < stations.length; i += MADE_AT_ONCE) {
+    if (wanted && !wanted()) break;
     out = out.concat(await Promise.all(stations.slice(i, i + MADE_AT_ONCE).map(read)));
   }
   return out;
@@ -1547,13 +1572,15 @@ function songTracks(songs) {
 
 /** Opens the page, or switches its stations. `name` is a name the user typed. */
 function openMaker(source, station, name) {
-  var chosen = pickStations(sourceStations(source, station));
+  // One station is asked again; from a list, the silent ones make room.
+  var chosen = pickStations(sourceStations(source, station), source === "station" ? null : isUnfollowed);
   maker = closedMaker(maker.seq + 1);
   maker.open = true;
   maker.source = source;
   maker.station = station || null;
   maker.stations = chosen.picked;
   maker.unlisted = chosen.unlisted;
+  maker.silent = chosen.silent;
   maker.more = chosen.more;
   maker.name = name || null;
   return loadMaker();
@@ -1571,7 +1598,7 @@ async function loadMaker() {
   made.error = null;
   made.failed = [];
   render();
-  var answers = await readStations(made.stations.filter(function (s) { return !made.readings[s.uuid]; }));
+  var answers = await readStations(made.stations.filter(function (s) { return !made.readings[s.uuid]; }), function () { return made === maker; });
   if (made !== maker) return;
   answers.forEach(function (a) {
     if (a.reading) made.readings[a.station.uuid] = a.reading;
@@ -1623,7 +1650,7 @@ async function saveMade() {
 function playlistCards(limit) {
   var cards = [];
   var mix = function (source, subtitle) {
-    var picked = pickStations(sourceStations(source)).picked.filter(function (s) { return !unfollowed[s.uuid]; });
+    var picked = pickStations(sourceStations(source), isUnfollowed).picked;
     if (!picked.length) return;
     cards.push({
       id: source, name: sourceName(source), coverUrl: picked[0].image || undefined, tracks: [],
@@ -1633,7 +1660,7 @@ function playlistCards(limit) {
   mix("favorites", "What they played lately \u00b7 ");
   mix("month", "What they played lately \u00b7 ");
   favorites.forEach(function (s) {
-    if (s.uuid && !unfollowed[s.uuid]) cards.push({ id: "station:" + s.id, name: s.name, subtitle: "What it played lately", coverUrl: s.image || undefined, tracks: [] });
+    if (s.uuid && !isUnfollowed(s)) cards.push({ id: "station:" + s.id, name: s.name, subtitle: "What it played lately", coverUrl: s.image || undefined, tracks: [] });
   });
   return cards.slice(0, Math.min(limit || MAX_SHELF, MAX_SHELF));
 }
@@ -1649,7 +1676,7 @@ function cardSource(item) {
  *  when there are none. */
 async function playCard(item) {
   var card = cardSource(item);
-  var answers = await readStations(pickStations(sourceStations(card.source, card.station)).picked);
+  var answers = await readStations(pickStations(sourceStations(card.source, card.station), card.source === "station" ? null : isUnfollowed).picked);
   var songs = mixSongs(answers.map(function (a) { return a.reading ? a.reading.songs : []; }));
   if (songs.length) return songTracks(songs);
   var failed = answers.filter(function (a) { return a.error; });
@@ -1765,6 +1792,7 @@ function editFavorite(station, changes) {
   // directory name and make it the user's own.
   var typed = changes.name === undefined ? null : trim(changes.name);
   if (typed && typed !== s.name) {
+    if (s.uuid && !s.ownName) listedNames[s.uuid] = s.name;
     next = withFields(next, { name: typed.slice(0, MAX_NAME), ownName: true });
   } else if (typed === "") {
     // Cleared: the directory's name back for a listed station (it comes with a
@@ -2127,7 +2155,7 @@ function saveStats(redraw) {
   save("listening", stats);
   // Not while a form is open in the view: the host's inputs own their text, and
   // a redraw between a keystroke and its action can put an older value back.
-  if (redraw && tab === "stations" && !playlist.station && !edit && !form.open) render();
+  if (redraw && tab === "stations" && !playlist.station && !maker.open && !edit && !form.open) render();
 }
 
 /** A station you listened to, as the view lists it: the one kept in favorites
@@ -2622,13 +2650,16 @@ function makerBody() {
   var leftOut = function (stations, why) { if (stations.length) notes.push("Left out: " + nameList(stations) + " (" + why + ")."); };
   var stationsOf = function (test) { return readings.filter(function (r) { return test(r.reading); }).map(function (r) { return r.station; }); };
   leftOut(m.unlisted, "not in the Radio Browser directory, so the radio service doesn't know what they play");
-  leftOut(stationsOf(function (r) { return !r.followed && !r.songs.length; }), "the radio service keeps no list of what they played");
+  var silent = stationsOf(function (r) { return !r.followed && !r.songs.length; });
+  leftOut(m.silent.concat(silent), "the radio service keeps no list of what they played");
   leftOut(stationsOf(function (r) { return r.followed && !r.songs.length; }), "no songs named in the last 7 days");
   if (m.more) notes.push("Only the first " + MADE_STATIONS + " stations are used.");
   var slogans = readings.reduce(function (n, r) { return n + r.reading.slogans; }, 0);
   if (slogans) notes.push(slogans === 1 ? "A station slogan was removed." : slogans + " station slogans were removed.");
   if (!m.loading && !m.error && !m.songs.length) notes.unshift("There is nothing to make a playlist from: none of these stations has a list of what it played.");
   if (!m.loading && notes.length) out.push({ type: "text", content: notes.map(function (n) { return "<p>" + escapeHtml(n) + "</p>"; }).join("") });
+  // Stations found to have no history gave up their place: offer it to the next.
+  if (!m.loading && m.more && silent.length) out.push({ type: "button", label: "Use the next stations", action: "make-next", variant: "secondary" });
   if (m.songs.length) {
     out.push({
       type: "track-row-list",
@@ -2834,6 +2865,7 @@ function registerActions() {
   on("make-name:submit", function (d) { maker.name = (d && d.value) || ""; saveMade(); });
   on("make-save", saveMade);
   on("make-retry", loadMaker);
+  on("make-next", function () { if (maker.open) openMaker(maker.source, maker.station, maker.name); });
   on("make-play", function () {
     if (!maker.songs.length) return;
     api.playback.playTracks(songTracks(maker.songs), 0, { name: trim(maker.name) || suggestedName(maker.source, maker.station, Date.now()), source: "live-radio" });

@@ -1645,20 +1645,65 @@ test("Create playlist: a refused permission saves nothing and leaves the songs t
   assert.equal(h.calls[0].tracks.length, 1);
 });
 
-test("Create playlist: a busy service keeps the songs read, and trying again asks only the rest", async () => {
-  let busy = true;
+test("Create playlist: a busy service keeps the songs read, isn't asked for a minute, then only for the rest", async () => {
+  await withClock(async (advance) => {
+    let busy = true;
+    const h = await start({
+      seed: { favorites: Array.from({ length: 10 }, (_, i) => fav(i + 1)) },
+      respond: (u) => (busy && u.includes("/history") && !u.includes("uuid-1/") ? { __status: 429 } : histories({ "uuid-1": [play("A", "One", at)], "uuid-2": [play("B", "Two", at)] })(u)),
+    });
+    await h.act("make-playlist", { source: "favorites" });
+    assert.equal(asked(h).length, 5, "the second half isn't sent after a refusal");
+    assert.match(JSON.stringify(h.view), /Not read: Station 2, .*Station 10\. The radio service is busy/);
+    assert.equal(h.list().items.length, 1);
+    busy = false;
+    await h.act("make-retry");
+    assert.equal(asked(h).length, 5, "too soon");
+    advance(61000);
+    await h.act("make-retry");
+    assert.equal(asked(h).length, 14);
+    assert.equal(asked(h).filter((u) => u.includes("uuid-1/")).length, 1);
+    assert.deepEqual(h.list().items.map((x) => x.title), ["One", "Two"]);
+    assert.equal(button(h, "make-retry"), undefined);
+  });
+});
+
+test("Create playlist: stations without history make room for the next ones", async () => {
   const h = await start({
-    seed: { favorites: [fav(1), fav(2)] },
-    respond: (u) => (busy && u.includes("uuid-2/history") ? { __status: 429 } : histories({ "uuid-1": [play("A", "One", at)], "uuid-2": [play("B", "Two", at)] })(u)),
+    seed: { favorites: Array.from({ length: 12 }, (_, i) => fav(i + 1)) },
+    respond: histories({ "uuid-1": [play("A", "One", at)], "uuid-12": [play("L", "Twelve", at)] }),
   });
   await h.act("make-playlist", { source: "favorites" });
-  assert.match(JSON.stringify(h.view), /Not read: Station 2\. The radio service is busy/);
+  assert.equal(asked(h).length, 10);
+  assert.equal(find(h.view, "button").action, "make-next");
+  await h.act("make-next");
+  assert.equal(asked(h).length, 12, "only the two new ones are asked");
+  assert.deepEqual(h.list().items.map((x) => x.title), ["One", "Twelve"]);
+  assert.match(JSON.stringify(h.view), /Left out: Station 2, /);
+  assert.equal(find(h.view, "button"), null);
+  assert.deepEqual((await h.shelves.playlists(20)).items.map((c) => c.id), ["favorites", "station:uuid-1", "station:uuid-12"]);
+});
+
+test("Create playlist: a station no longer followed keeps its card while it has songs", async () => {
+  const h = await start({ seed: { favorites: [fav(1)] }, respond: histories({ "uuid-1": { monitored: false, plays: [play("A", "One", at)] } }) });
+  await h.act("make-playlist", { source: "favorites" });
   assert.equal(h.list().items.length, 1);
-  busy = false;
-  await h.act("make-retry");
-  assert.equal(asked(h).filter((u) => u.includes("uuid-1/")).length, 1);
-  assert.deepEqual(h.list().items.map((i) => i.title), ["One", "Two"]);
-  assert.equal(button(h, "make-retry"), undefined);
+  assert.equal((await h.shelves.playlists(20)).items.length, 2);
+});
+
+test("Create playlist: the minute's stats save doesn't redraw while a name is typed", async () => {
+  await withClock(async (advance) => {
+    const h = await start({ seed: { favorites: [fav(1)] }, respond: histories({ "uuid-1": [play("A", "One", at)] }) });
+    await h.act("make-playlist", { source: "favorites" });
+    h.current = { is_live: true, path: "https://s.example/1", title: "Station 1" };
+    h.isPlaying = true;
+    h.P._tickListening();
+    const drawn = h.view;
+    for (let i = 0; i < 8; i++) { advance(15000); h.P._tickListening(); }
+    await flush();
+    assert.ok(h.kv.get("listening")["uuid-1"].secs > 0);
+    assert.equal(h.view, drawn);
+  });
 });
 
 test("Create playlist: an outage says so; stations without history say there is nothing to save", async () => {
@@ -1708,6 +1753,18 @@ test("Create playlist: a station you renamed still loses its slogan", async () =
   await flush();
   await h.act("make-playlist", { source: "favorites" });
   assert.deepEqual(h.list().items.map((i) => i.title), ["Uprising"]);
+});
+
+test("Create playlist: a station renamed just now loses its slogan too", async () => {
+  const h = await start({
+    seed: { favorites: [fav(1, { name: "Virgin Radio Italy" })] },
+    respond: histories({ "uuid-1": [play("Virgin Radio", "Style Rock", at), play("Muse", "Uprising", at), play("Virgin Radio", "Style Rock", at)] }),
+  });
+  await h.act("edit", { itemId: "uuid-1" });
+  await h.act("edit-name", { value: "Rock at work" });
+  await h.act("edit-save");
+  await h.act("make-playlist", { source: "favorites" });
+  assert.deepEqual(h.list().items.map((x) => x.title), ["Uprising"]);
 });
 
 test("Radio Playlists shelf: cards ask nothing until played; a click opens the page", async () => {
