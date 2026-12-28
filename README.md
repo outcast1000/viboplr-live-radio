@@ -86,7 +86,7 @@ It is sent the directory ids of the stations on screen, at most every two
 minutes and only while you use the radio (the On air tab asks for its whole
 list, which names nothing of yours), the id of a station whose
 playlist you open, the ids of the stations (at most 10) you make a playlist
-from, or whose Radio Playlists card you play, and the song or artist you search for by airplay. Nothing from your library is sent to it. The station itself is played straight from its own server. The list
+from, or whose Radio Playlists card you play, the song or artist you search for by airplay, and new titles the station you are playing sends (with its directory id and directory name — never a name you typed, and neither for a station you added yourself), to learn whether a title is a song or an ad, a jingle or a show's name. It is asked at most once every 15 seconds per station, and not at all for a minute after it was busy or out of reach. Nothing from your library is sent to it. The station itself is played straight from its own server. The list
 of songs heard stays on this computer.
 
 ## Permissions
@@ -94,7 +94,7 @@ of songs heard stays on this computer.
 | Permission | Why |
 |---|---|
 | `network:*.api.radio-browser.info` | Search stations, refresh yours, look up an address, count a play |
-| `network:radio.viboplr.com` | Show what stations play now, and find stations by a song or artist they play |
+| `network:radio.viboplr.com` | Show what stations play now, find stations by a song or artist they play, and tell songs from ads and show names |
 | `library:read` | Read your library's tags to suggest stations in your genres |
 | `playback:control` | Play the station you picked |
 | `playback:read` | Keep the list of songs heard |

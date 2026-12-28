@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Ads, jingles and show names are no longer taken for songs.** Each new title the playing station sends is checked with the radio service, which knows the station's names, a list of phrases that are never songs, and what the station keeps repeating: a title sent more than 3 times in an hour is not a song. Those titles stay out of **Songs heard**, and Vibo (1.0.128 and later) stops showing them as the song in Now Playing, the player bar and the station's timeline, and won't like or look them up. Songs in shapes Vibo can't read ("Artist ~ Title", "Title by Artist") are now recognized. Offline, Vibo's own reading of the title is used as before.
+
 ## 0.11.1
 
 - Only **Favorite Radios** is on by default on Vibo's Home. **Suggested Radios** and **Radio Playlists** start off; turn them on in Customize Home. A shelf you already switched on or off keeps your choice.

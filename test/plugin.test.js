@@ -72,6 +72,7 @@ async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", ta
     saved: saved ? saved.api : undefined,
   };
   await P.activate(api);
+  h.api = api;
   h.shelf = (limit) => h.shelves.favorites(limit);
   h.suggested = (limit) => h.shelves.suggested(limit);
   h.act = async (id, data) => { h.handlers[id](data); await flush(); };
@@ -451,6 +452,126 @@ test("songs heard: named songs only, no repeats, playable by name", async () => 
   assert.deepEqual(h.calls[0].tracks, [{ title: "B", artist_name: "A", kind: "audio" }]);
 });
 
+// A radio service answering /json/classify from `verdicts` by title; `fail`
+// is answered to anything else (an Error, or { __status }).
+function classifier(verdicts, fail = new Error("offline")) {
+  return (u) => {
+    if (!u.includes("/json/classify")) return [];
+    return verdicts[new URL(u).searchParams.get("title")] ?? fail;
+  };
+}
+const notSong = (raw) => ({ is_song: false, artist: null, title: raw, reason: "repeated" });
+const isSong = (artist, title) => ({ is_song: true, artist, title, reason: "song" });
+const classifyCalls = (h) => h.urls.filter((u) => u.includes("/json/classify"));
+const FAV1 = { id: "uuid-1", uuid: "uuid-1", name: "Station 1", url: "https://s.example/1", tags: [] };
+const STATION1 = { title: "Station 1", path: "https://s.example/1" };
+
+test("the radio service decides what a stream title is: ads and shows stay out of the heard list", async () => {
+  await withClock(async (tick) => {
+    const h = await start({
+      seed: { favorites: [FAV1] },
+      respond: classifier({ "Morning Show - with Anna": notSong("Morning Show - with Anna"), "Daft Punk ~ One More Time": isSong("Daft Punk", "One More Time") }),
+    });
+    const told = [];
+    h.api.playback.setStreamSong = (v) => { told.push(v); return Promise.resolve(true); };
+
+    await h.title({ station: STATION1, text: "Morning Show - with Anna", song: { artistName: "Morning Show", title: "with Anna" } });
+    assert.equal((h.kv.get("heard") || []).length, 0, "a show is not a song");
+    assert.deepEqual(told[0], { stationUrl: "https://s.example/1", text: "Morning Show - with Anna", song: null });
+    const asked = new URL(classifyCalls(h)[0]);
+    assert.equal(asked.searchParams.get("uuid"), "uuid-1");
+    assert.equal(asked.searchParams.get("name"), "Station 1");
+
+    // A song in a shape the host can't read.
+    tick(20000);
+    await h.title({ station: STATION1, text: "Daft Punk ~ One More Time", song: null });
+    assert.deepEqual(h.kv.get("heard").map((s) => [s.artist, s.title]), [["Daft Punk", "One More Time"]]);
+    assert.deepEqual(told[1].song, { artistName: "Daft Punk", title: "One More Time" });
+
+    // A title that comes back is answered from memory, however soon.
+    const before = classifyCalls(h).length;
+    tick(1000);
+    await h.title({ station: STATION1, text: "Morning Show - with Anna", song: { artistName: "Morning Show", title: "with Anna" } });
+    assert.equal(classifyCalls(h).length, before);
+    assert.equal(h.kv.get("heard").length, 1);
+    assert.equal(told[2].song, null);
+  });
+});
+
+test("a busy or unreachable radio service is left alone for a while; the host's guess stands", async () => {
+  await withClock(async (tick) => {
+    let fail = { __status: 429 };
+    const h = await start({ seed: { favorites: [FAV1] }, respond: (u) => (u.includes("/json/classify") ? fail : []) });
+    const told = [];
+    h.api.playback.setStreamSong = (v) => { told.push(v); return true; };
+    const say = (text) => h.title({ station: STATION1, text, song: { artistName: text, title: "x" } });
+    await say("A");
+    assert.equal(classifyCalls(h).length, 1);
+    for (const t of ["B", "C", "D"]) { tick(15000); await say(t); }
+    assert.equal(classifyCalls(h).length, 1, "nothing asked while paused");
+    assert.equal(h.kv.get("heard").length, 4, "the guesses are kept");
+    assert.equal(told.length, 0, "Vibo is told nothing it didn't hear from the service");
+    tick(60000);
+    fail = isSong("E", "x");
+    h.urls.length = 0;
+    await say("E");
+    assert.equal(classifyCalls(h).length, 1, "asked again after the pause");
+  });
+});
+
+test("titles: one question per station every few seconds, and only the newest of a backlog", async () => {
+  await withClock(async (tick) => {
+    const h = await start({ seed: { favorites: [FAV1] }, respond: classifier({}, isSong("A", "B")) });
+    await h.title({ station: STATION1, text: "One", song: null });
+    tick(5000);
+    await h.title({ station: STATION1, text: "Two", song: null });
+    assert.equal(classifyCalls(h).length, 1, "too soon after the last question");
+    tick(20000);
+    // A screen-off hour handed over at once.
+    const all = ["H1", "H2", "H3", "H4"].map((t) => h.title({ station: STATION1, text: t, song: null, at: Date.now() - 1000 }));
+    await Promise.all(all);
+    assert.deepEqual(classifyCalls(h).map((u) => new URL(u).searchParams.get("title")), ["One", "H4"]);
+  });
+});
+
+test("only a directory name is sent: never one the user typed, nothing for a station of their own", async () => {
+  await withClock(async (tick) => {
+    const renamed = { ...FAV1, name: "My jazz", ownName: true };
+    const own = { id: "https://home.example:8000/live", uuid: null, name: "home.example", url: "https://home.example:8000/live", tags: [] };
+    const h = await start({
+      seed: { favorites: [renamed, own] },
+      respond: (u) => (u.includes("/stations/byuuid") ? [row(1, { name: "Station 1" })] : classifier({}, isSong("A", "B"))(u)),
+    });
+    await flush();
+    await h.title({ station: { title: "My jazz", path: "https://s.example/1" }, text: "T1", song: null });
+    tick(20000);
+    await h.title({ station: { title: "home.example", path: "https://home.example:8000/live" }, text: "T2", song: null });
+    const [a, b] = classifyCalls(h).map((u) => new URL(u).searchParams);
+    assert.equal(a.get("uuid"), "uuid-1");
+    assert.notEqual(a.get("name"), "My jazz");
+    assert.equal(b.get("uuid"), null);
+    assert.equal(b.get("name"), null);
+  });
+});
+
+test("titles still waiting when the plugin stops are dropped", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const h = await start({
+    seed: { favorites: [FAV1] },
+    respond: classifier({}, isSong("A", "B")),
+  });
+  const realFetch = h.api.network.fetch;
+  h.api.network.fetch = async (u) => { await gate; return realFetch(u); };
+  const say = h.title;
+  const first = say({ station: STATION1, text: "One", song: null });
+  const second = say({ station: STATION1, text: "Two", song: null });
+  h.P.deactivate();
+  release();
+  await first; await second;
+  assert.equal((h.kv.get("heard") || []).length, 0);
+});
+
 test("Cmd+K answers with live tracks, and an error is an answer", async () => {
   const ok = await start({ respond: () => [row(1)] });
   const got = await ok.query("jazz", 5);
@@ -480,7 +601,7 @@ test("songs handed over late keep the time they were heard, and never share one"
   say("One", 1000);
   say("Two", 5000);
   say("Three", 5000);
-  say("Four", Date.now() + 1e9);
+  await say("Four", Date.now() + 1e9);
   const got = h.kv.get("heard");
   assert.deepEqual(got.slice(1).map((s) => [s.title, s.at]), [["Three", 5001], ["Two", 5000], ["One", 1000]]);
   assert.ok(got[0].at <= Date.now(), "a time still to come is not believed");

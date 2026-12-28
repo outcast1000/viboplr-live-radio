@@ -22,7 +22,7 @@
   ],
   "permissionReasons": {
     "network:*.api.radio-browser.info": "Search the Radio Browser directory, keep your stations up to date from it, look up an address you add, and count a play there (it ranks stations by that)",
-    "network:radio.viboplr.com": "See what stations play now and played lately, and find stations by a song or artist (only station ids and your searches are sent)",
+    "network:radio.viboplr.com": "See what stations play now and played lately, find stations by a song or artist, and tell songs from ads and show names (only station ids, the titles the playing station sends, and your searches are sent)",
     "library:read": "Suggest stations in the genres your library is tagged with (the tags stay on this computer; only a genre's name is searched for)",
     "playback:control": "Play the station you picked",
     "playback:read": "Keep the list of songs your stations played",
