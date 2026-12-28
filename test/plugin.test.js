@@ -210,6 +210,156 @@ test("search encodes what the user typed, and name sorts ascending", () => {
   assert.match(p, /reverse=false/);
 });
 
+test("search sends the language, the exact region and the least bitrate, for similar stations too", () => {
+  const P = loadPlugin();
+  const f = { country: "GR", region: "Attikí", language: "low german", minBitrate: "192", order: "votes" };
+  for (const p of [P._searchPath({ ...f, query: "x" }, 0, 60), P._searchPath({ ...f, similar: { tags: ["jazz"] } }, 0, 60)]) {
+    const q = new URLSearchParams(p.split("?")[1]);
+    assert.deepEqual([q.get("state"), q.get("stateExact"), q.get("language"), q.get("bitrateMin")], ["Attikí", "true", "low german", "192"]);
+  }
+  assert.doesNotMatch(P._searchPath({ query: "x" }, 0, 60), /state|language|bitrateMin/);
+  assert.doesNotMatch(P._searchPath(f, 0, 60), /languageExact/);
+  assert.match(P._searchPath({ language: "malay" }, 0, 60), /language=malay&languageExact=true/, "not malayalam");
+});
+
+test("the language list keeps the names with a language code, by name", () => {
+  const P = loadPlugin();
+  assert.deepEqual(P._languageOptions([
+    { name: "greek", iso_639: "el" }, { name: "español mexico", iso_639: null }, { name: "română", iso_639: "" },
+    { name: " ", iso_639: "xx" }, null, { name: "english", iso_639: "en" },
+  ]), [{ value: "english", label: "English" }, { value: "greek", label: "Greek" }]);
+  assert.deepEqual(P._languageOptions({ error: "no" }), []);
+});
+
+test("the region list keeps small regions and names as listed, and sorts accents in place", () => {
+  const P = loadPlugin();
+  assert.deepEqual(P._regionOptions([
+    { name: "Thüringen", stationcount: 59 }, { name: "Cork", stationcount: 1 },
+    { name: "Ágion", stationcount: 3 }, { name: " Bayern", stationcount: 766 }, { name: "", stationcount: 9 }, null,
+  ]), [{ value: "Ágion", label: "Ágion" }, { value: " Bayern", label: "Bayern" }, { value: "Cork", label: "Cork" }, { value: "Thüringen", label: "Thüringen" }]);
+  assert.deepEqual(P._regionOptions(null), []);
+});
+
+const LISTS = (u) => u.includes("/json/countries") ? [{ name: "Germany", iso_3166_1: "DE" }, { name: "Greece", iso_3166_1: "GR" }]
+  : u.includes("/json/languages") ? [{ name: "german", iso_639: "de" }, { name: "greek", iso_639: "el" }]
+  : u.includes("/json/states/DE/") ? [{ name: "Bayern", stationcount: 766 }]
+  : u.includes("/json/states/GR/") ? [{ name: "Attikí", stationcount: 273 }] : null;
+const manifestTool = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"))
+  .contributes.assistant.tools.find((t) => t.name === name);
+const menu = (h, label) => findAll(h.view, "select").find((s) => s.label === label);
+// Without the one for Home's "Popular", which asks for 24.
+const lastSearch = (h) => new URLSearchParams(h.urls.filter((u) => u.includes("/stations/search") && !u.includes("limit=24&")).pop().split("?")[1]);
+
+test("Discover filters work together, Show more keeps them, and the region goes with its country", async () => {
+  const page = Array.from({ length: 60 }, (_, i) => row(i));
+  const h = await start({ respond: (u) => LISTS(u) || (u.includes("/stations/search") ? page : []) });
+  await h.act("set-tab", { tabId: "discover" });
+  assert.equal(menu(h, "Region"), undefined);
+  assert.deepEqual(menu(h, "Language").options.map((o) => o.label), ["Any language", "German", "Greek"]);
+  await h.act("search", { query: "fm" });
+  await h.act("set-genre", { value: "jazz" });
+  await h.act("set-country", { value: "DE" });
+  assert.deepEqual(menu(h, "Region").options.map((o) => o.value), ["", "Bayern"]);
+  await h.act("set-region", { value: "Bayern" });
+  await h.act("set-language", { value: "german" });
+  await h.act("set-quality", { value: "192" });
+  await h.act("set-order", { value: "votes" });
+  await h.act("more");
+  const q = Object.fromEntries(lastSearch(h));
+  assert.deepEqual(q, {
+    limit: "60", offset: "60", hidebroken: "true", order: "votes", reverse: "true", name: "fm", tag: "jazz",
+    countrycode: "DE", state: "Bayern", stateExact: "true", language: "german", bitrateMin: "192",
+  });
+  await h.act("set-country", { value: "GR" });
+  assert.equal(lastSearch(h).get("state"), null);
+  assert.equal(menu(h, "Region").value, "");
+  assert.deepEqual(menu(h, "Region").options.map((o) => o.value), ["", "Attikí"]);
+  await h.act("set-country", { value: "" });
+  assert.equal(menu(h, "Region"), undefined);
+});
+
+test("regions that arrive after the country changed are dropped", async () => {
+  let answerGermany;
+  const slow = new Promise((r) => { answerGermany = r; });
+  const h = await start({ respond: (u) => (u.includes("/json/states/DE/") ? slow : LISTS(u) || []) });
+  await h.act("set-tab", { tabId: "discover" });
+  await h.act("set-country", { value: "DE" });
+  assert.deepEqual(menu(h, "Region").options, [{ value: "", label: "Any region" }]);
+  await h.act("set-country", { value: "GR" });
+  answerGermany(LISTS("/json/states/DE/"));
+  await flush();
+  assert.deepEqual(menu(h, "Region").options.map((o) => o.value), ["", "Attikí"]);
+});
+
+test("a menu whose list can't be loaded stays on Any, search still works, and it is asked for again", async () => {
+  let down = true;
+  const h = await start({ seed: { country: "DE" }, respond: (u) => (u.includes("/stations/search") ? [row(1)] : (down && /languages|states/.test(u)) ? new Error("down") : LISTS(u) || []) });
+  await h.act("set-tab", { tabId: "discover" });
+  assert.deepEqual(menu(h, "Language").options, [{ value: "", label: "Any language" }]);
+  assert.deepEqual(menu(h, "Region").options, [{ value: "", label: "Any region" }]);
+  assert.equal(h.list().items.length, 1);
+  down = false;
+  await h.act("set-tab", { tabId: "discover" });
+  assert.equal(menu(h, "Language").options.length, 3);
+  assert.equal(menu(h, "Region").options.length, 2);
+});
+
+test("the language is remembered, and shown even without the list; region and quality are not", async () => {
+  const h = await start({ respond: (u) => LISTS(u) || [] });
+  await h.act("set-tab", { tabId: "discover" });
+  await h.act("set-country", { value: "DE" });
+  await h.act("set-region", { value: "Bayern" });
+  await h.act("set-quality", { value: "320" });
+  await h.act("set-language", { value: "greek" });
+  const next = await start({ seed: Object.fromEntries(h.kv), respond: (u) => (u.includes("languages") ? new Error("down") : LISTS(u) || []) });
+  await next.act("set-tab", { tabId: "discover" });
+  const q = lastSearch(next);
+  assert.deepEqual([q.get("language"), q.get("countrycode"), q.get("state"), q.get("bitrateMin")], ["greek", "DE", null, null]);
+  assert.deepEqual(menu(next, "Language").options.map((o) => o.label), ["Any language", "Greek"]);
+});
+
+test("More like this goes back to all its tags once the filters that left few stations are gone", async () => {
+  const h = await start({ respond: (u) => LISTS(u) || (u.includes("/stations/search") ? (u.includes("bitrateMin") ? [] : Array.from({ length: 20 }, (_, i) => row(i))) : []) });
+  await h.act("set-tab", { tabId: "discover" });
+  await h.act("set-quality", { value: "320" });
+  await h.act("set-quality", { value: "" });
+  const similar = Object.keys(h.handlers).find((k) => /similar/.test(k) && k !== "clear-similar");
+  await h.act(similar, { itemId: "uuid-1" });
+  assert.equal(lastSearch(h).get("tagList"), "jazz,funk");
+  await h.act("set-quality", { value: "320" });
+  assert.equal(lastSearch(h).get("tagList"), "jazz", "widened");
+  await h.act("clear-filters");
+  assert.equal(lastSearch(h).get("tagList"), "jazz,funk");
+  assert.ok(findAll(h.view, "toolbar").some((t) => /jazz, funk$/.test(t.status || "")));
+});
+
+test("nothing found: says why, and Clear filters searches the same name without them", async () => {
+  const h = await start({ respond: (u) => LISTS(u) || [] });
+  const clear = () => findAll(h.view, "button").find((b) => b.action === "clear-filters");
+  const said = () => findAll(h.view, "text").map((t) => t.content).join(" ");
+  await h.act("set-tab", { tabId: "discover" });
+  await h.act("search", { query: "zzz" });
+  assert.match(said(), /No station is called that/);
+  assert.equal(clear(), undefined);
+  await h.act("set-order", { value: "votes" });
+  assert.equal(clear(), undefined, "the sort order is no filter");
+  await h.act("set-genre", { value: "jazz" });
+  await h.act("set-country", { value: "DE" });
+  await h.act("set-region", { value: "Bayern" });
+  await h.act("set-quality", { value: "320" });
+  assert.match(said(), /your filters/);
+  assert.doesNotMatch(said(), /language/);
+  await h.act("set-language", { value: "greek" });
+  assert.match(said(), /don't say their language: try without it/);
+  await h.act("set-country", { value: "" });
+  assert.match(said(), /try a country instead/);
+  await h.act(clear().action);
+  assert.deepEqual(Object.fromEntries(lastSearch(h)), { limit: "60", offset: "0", hidebroken: "true", order: "votes", reverse: "true", name: "zzz" });
+  assert.equal(clear(), undefined);
+  assert.equal(h.kv.get("country"), "");
+  assert.equal(h.kv.get("language"), "");
+});
+
 test("discover lists stations; playing one queues a live entry and counts the play", async () => {
   const h = await start({ respond: (u) => (u.includes("/stations/search") ? [row(1)] : []) });
   await h.act("set-tab", { tabId: "discover" });
@@ -570,6 +720,21 @@ test("find_stations refuses bad arguments with a readable message", async () => 
   await assert.rejects(h.tools.find_stations({ country: "Greece" }), /ISO/);
   await assert.rejects(h.tools.find_stations({ order: "random" }), /order must be/);
   await assert.rejects(h.tools.find_stations({ similarTo: "nope" }), /find_stations or list_stations/);
+  await assert.rejects(h.tools.find_stations({ region: "Bayern" }), /region needs a country/);
+  for (const language of ["el", "en-US", "pt_BR", "ell", "jpn"]) await assert.rejects(h.tools.find_stations({ language }), /English name/);
+  for (const minBitrateKbps of [0, -1, NaN, "192"]) await assert.rejects(h.tools.find_stations({ minBitrateKbps }), /minBitrateKbps must be/);
+  assert.ok(!h.urls.some((u) => u.includes("limit=21&")), "nothing was searched for");
+});
+
+test("find_stations filters by language, region and least bitrate", async () => {
+  const h = await start({ respond: (u) => (u.includes("/stations/search") ? [row(1)] : []) });
+  await h.tools.find_stations({ country: "de", region: "Bayern", language: "German", minBitrateKbps: 191.5 });
+  const q = lastSearch(h);
+  assert.deepEqual([q.get("countrycode"), q.get("state"), q.get("stateExact"), q.get("language"), q.get("bitrateMin")], ["DE", "Bayern", "true", "german", "192"]);
+  await h.tools.find_stations({ language: "Lao" });
+  assert.equal(lastSearch(h).get("language"), "lao", "a name, though as short as a code");
+  const { properties } = manifestTool("find_stations").inputSchema;
+  for (const name of ["language", "region", "minBitrateKbps"]) assert.ok(properties[name], name);
 });
 
 test("find_stations similarTo leaves the station out and widens to one tag", async () => {
@@ -1111,8 +1276,7 @@ test("stations by what they play: one answer, on air or played earlier, each wit
     stationHit("z", { plays: 1, last: ["Daft Punk", "Da Funk", 5 * 3600000] }),
     stationHit("j", { onAir: true, now: null }),
   ] };
-  // After the rows: their times count back from their own clock reads.
-  const now = Date.now();
+  const now = Date.now(); // after the answer, whose times count back from its own clock
   const matches = P._stationMatches(answer, now);
   assert.deepEqual(matches.map((m) => m.uuid), ["x", "y", "z"], "a station with no song to show is left out");
   assert.deepEqual(matches.map((m) => P._describeMatch(m.match, now)), [
@@ -1335,7 +1499,7 @@ test("On air says when the radio service can't answer, and tries again", async (
 test("Discover searches names only, and offers stations playing what was typed", async () => {
   const h = await start({ respond: (u) => (u.endsWith("/json/onair") ? AIR : u.includes("/stations/search") ? [] : []) });
   await h.act("set-tab", { tabId: "discover" });
-  assert.deepEqual(findAll(h.view, "select").map((s) => s.label), ["Genre", "Country", "Sort by"]);
+  assert.deepEqual(findAll(h.view, "select").map((s) => s.label), ["Genre", "Language", "Country", "Quality", "Sort by"]);
   await h.act("search", { query: "halo" });
   assert.ok(h.urls.some((u) => u.includes("/stations/search") && u.includes("name=halo")));
   assert.ok(!h.urls.some((u) => u.includes("radio.viboplr.com/json/search")), "a name search asks the directory only");

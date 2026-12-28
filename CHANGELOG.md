@@ -7,6 +7,10 @@
 - Vibo's Home gets a third shelf, **Radio Playlists**: a mix of your favorite stations, one of this month's most listened, and a card for each favorite. Nothing is asked of the radio service until you play or open one.
 - Saving asks for a new optional permission, **Change your library**, the first time. Seeing and playing the songs works without it.
 - AI assistants are told how to make a playlist from your stations with **list_stations** and **station_playlist**.
+- **Discover filters by language, region and quality.** **Language** finds, say, Greek stations anywhere, and is remembered like the country. **Region** ("Bayern", "California") shows once a country is picked. **Quality** asks for at least 128, 192 or 320 kbps. They work together with name, genre, country and sort order, and with **More like this**.
+- When nothing is found, **Clear filters** searches again without them, keeping the name you typed.
+- Many stations don't say their language, and some not their bitrate: those filters leave them out.
+- AI assistants: **find_stations** takes `language`, `region` and `minBitrateKbps`.
 
 ## 0.10.0
 
