@@ -117,8 +117,11 @@ var QUALITIES = [
   { value: "192", label: "192 kbps or more" },
   { value: "320", label: "320 kbps or more" }
 ];
-// A region with fewer stations is a typo or a stray ("Sankt Gallen" in Germany).
-var REGION_MIN_STATIONS = 3;
+// Languages whose name is inside another's: "malay" is in "malayalam" and
+// "pali" in "nepali", so these two are asked for exactly.
+var EXACT_LANGUAGES = ["malay", "pali"];
+// Languages with a name as short as a code; any other three letters are a code.
+var SHORT_LANGUAGES = ["ewe", "lao", "twi"];
 
 var ORDERS = [
   { value: "clickcount", label: "Most played" },
@@ -447,6 +450,7 @@ function searchPath(filters, offset, limit) {
   if (filters.region) q.push("state=" + encodeURIComponent(filters.region), "stateExact=true");
   // Loose on purpose: "english" also finds "american english".
   if (filters.language) q.push("language=" + encodeURIComponent(filters.language));
+  if (EXACT_LANGUAGES.indexOf(filters.language) >= 0) q.push("languageExact=true");
   if (filters.minBitrate) q.push("bitrateMin=" + encodeURIComponent(filters.minBitrate));
   return "/json/stations/search?" + q.join("&");
 }
@@ -468,11 +472,12 @@ function languageOptions(rows) {
     .sort(byLabel);
 }
 
-/** A country's regions as menu options. The value is the name as listed: the
+/** A country's regions as menu options, small ones too: Cork has one station.
+ *  The value is the name as listed: the
  *  directory only finds its own spelling ("Bayern", not "Bavaria"). */
 function regionOptions(rows) {
   return (Array.isArray(rows) ? rows : [])
-    .filter(function (r) { return r && trim(r.name) && r.stationcount >= REGION_MIN_STATIONS; })
+    .filter(function (r) { return r && trim(r.name); })
     .map(function (r) { return { value: String(r.name), label: trim(r.name) }; })
     .sort(byLabel);
 }
@@ -995,7 +1000,10 @@ async function directory(path) {
   }
 }
 
-async function search(append) {
+/** `widened`: "More like this" found little and asks again with one tag. Any
+ *  other new search starts from all its tags: the filters may have changed. */
+async function search(append, widened) {
+  if (filters.similar && !append && !widened) filters.similar.tags = filters.similar.allTags;
   var seq = ++results.seq;
   var offset = append ? results.offset : 0;
   results.loading = true;
@@ -1009,7 +1017,7 @@ async function search(append) {
     var like = filters.similar;
     if (like && !append && like.tags.length > 1 && (Array.isArray(rows) ? rows.length : 0) < SIMILAR_MIN) {
       like.tags = like.tags.slice(0, 1);
-      return search(false);
+      return search(false, true);
     }
     var found = toStations(rows);
     if (like) found = found.filter(function (s) { return s.id !== like.id; });
@@ -1837,7 +1845,8 @@ async function listedAt(urls) {
 function showSimilar(station) {
   if (!station.tags || !station.tags.length) return;
   closePlaylist();
-  filters.similar = { id: station.id, name: station.name, tags: station.tags.slice(0, 2) };
+  var tags = station.tags.slice(0, 2);
+  filters.similar = { id: station.id, name: station.name, tags: tags, allTags: tags };
   filters.query = "";
   filters.genre = "";
   tab = "discover";
@@ -2220,7 +2229,8 @@ function nothingFound() {
   if (filters.similar) text = "No other stations share these tags" + (narrowed ? " and match your filters" : "") + ".";
   else if (narrowed) text = (filters.query ? "No station called that matches" : "No station matches") + " your filters. Try others, or clear them.";
   else text = "No station is called that. Try another name.";
-  if (filters.language) text += " Many stations don't say their language, so a country can find more.";
+  if (filters.language) text += " Many stations don't say their language: try "
+    + (filters.country ? "without it." : "a country instead.");
   var out = [{ type: "text", content: "<p>" + text + "</p>" }];
   if (narrowed) out.push({ type: "button", label: "Clear filters", action: "clear-filters", variant: "secondary" });
   return out;
@@ -2727,7 +2737,7 @@ async function findStationsTool(args) {
   var region = trim(args.region);
   if (region && !country) throw new Error("region needs a country, e.g. country \"DE\" with region \"Bayern\".");
   var language = trim(args.language).toLowerCase();
-  if (/^[a-z]{1,2}([-_]|$)/.test(language)) throw new Error("language is a language's English name, e.g. \"greek\", not a code.");
+  if (/^[a-z]{1,3}([-_]|$)/.test(language) && SHORT_LANGUAGES.indexOf(language) < 0) throw new Error("language is a language's English name, e.g. \"greek\", not a code.");
   var minBitrate = args.minBitrateKbps === undefined || args.minBitrateKbps === null ? "" : args.minBitrateKbps;
   if (minBitrate !== "" && !(typeof minBitrate === "number" && isFinite(minBitrate) && minBitrate > 0)) {
     throw new Error("minBitrateKbps must be a number above 0, e.g. 192.");

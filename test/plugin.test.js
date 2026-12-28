@@ -213,6 +213,8 @@ test("search sends the language, the exact region and the least bitrate, for sim
     assert.deepEqual([q.get("state"), q.get("stateExact"), q.get("language"), q.get("bitrateMin")], ["Attikí", "true", "low german", "192"]);
   }
   assert.doesNotMatch(P._searchPath({ query: "x" }, 0, 60), /state|language|bitrateMin/);
+  assert.doesNotMatch(P._searchPath(f, 0, 60), /languageExact/);
+  assert.match(P._searchPath({ language: "malay" }, 0, 60), /language=malay&languageExact=true/, "not malayalam");
 });
 
 test("the language list keeps the names with a language code, by name", () => {
@@ -224,12 +226,12 @@ test("the language list keeps the names with a language code, by name", () => {
   assert.deepEqual(P._languageOptions({ error: "no" }), []);
 });
 
-test("the region list leaves out strays, keeps names as listed, and sorts accents in place", () => {
+test("the region list keeps small regions and names as listed, and sorts accents in place", () => {
   const P = loadPlugin();
   assert.deepEqual(P._regionOptions([
-    { name: "Thüringen", stationcount: 59 }, { name: "Sankt Gallen", stationcount: 1 }, { name: "Two", stationcount: 2 },
+    { name: "Thüringen", stationcount: 59 }, { name: "Cork", stationcount: 1 },
     { name: "Ágion", stationcount: 3 }, { name: " Bayern", stationcount: 766 }, { name: "", stationcount: 9 }, null,
-  ]), [{ value: "Ágion", label: "Ágion" }, { value: " Bayern", label: "Bayern" }, { value: "Thüringen", label: "Thüringen" }]);
+  ]), [{ value: "Ágion", label: "Ágion" }, { value: " Bayern", label: "Bayern" }, { value: "Cork", label: "Cork" }, { value: "Thüringen", label: "Thüringen" }]);
   assert.deepEqual(P._regionOptions(null), []);
 });
 
@@ -311,6 +313,21 @@ test("the language is remembered, and shown even without the list; region and qu
   assert.deepEqual(menu(next, "Language").options.map((o) => o.label), ["Any language", "Greek"]);
 });
 
+test("More like this goes back to all its tags once the filters that left few stations are gone", async () => {
+  const h = await start({ respond: (u) => LISTS(u) || (u.includes("/stations/search") ? (u.includes("bitrateMin") ? [] : Array.from({ length: 20 }, (_, i) => row(i))) : []) });
+  await h.act("set-tab", { tabId: "discover" });
+  await h.act("set-quality", { value: "320" });
+  await h.act("set-quality", { value: "" });
+  const similar = Object.keys(h.handlers).find((k) => /similar/.test(k) && k !== "clear-similar");
+  await h.act(similar, { itemId: "uuid-1" });
+  assert.equal(lastSearch(h).get("tagList"), "jazz,funk");
+  await h.act("set-quality", { value: "320" });
+  assert.equal(lastSearch(h).get("tagList"), "jazz", "widened");
+  await h.act("clear-filters");
+  assert.equal(lastSearch(h).get("tagList"), "jazz,funk");
+  assert.ok(findAll(h.view, "toolbar").some((t) => /jazz, funk$/.test(t.status || "")));
+});
+
 test("nothing found: says why, and Clear filters searches the same name without them", async () => {
   const h = await start({ respond: (u) => LISTS(u) || [] });
   const clear = () => findAll(h.view, "button").find((b) => b.action === "clear-filters");
@@ -328,7 +345,9 @@ test("nothing found: says why, and Clear filters searches the same name without 
   assert.match(said(), /your filters/);
   assert.doesNotMatch(said(), /language/);
   await h.act("set-language", { value: "greek" });
-  assert.match(said(), /don't say their language/);
+  assert.match(said(), /don't say their language: try without it/);
+  await h.act("set-country", { value: "" });
+  assert.match(said(), /try a country instead/);
   await h.act(clear().action);
   assert.deepEqual(Object.fromEntries(lastSearch(h)), { limit: "60", offset: "0", hidebroken: "true", order: "votes", reverse: "true", name: "zzz" });
   assert.equal(clear(), undefined);
@@ -697,7 +716,7 @@ test("find_stations refuses bad arguments with a readable message", async () => 
   await assert.rejects(h.tools.find_stations({ order: "random" }), /order must be/);
   await assert.rejects(h.tools.find_stations({ similarTo: "nope" }), /find_stations or list_stations/);
   await assert.rejects(h.tools.find_stations({ region: "Bayern" }), /region needs a country/);
-  for (const language of ["el", "en-US", "pt_BR"]) await assert.rejects(h.tools.find_stations({ language }), /English name/);
+  for (const language of ["el", "en-US", "pt_BR", "ell", "jpn"]) await assert.rejects(h.tools.find_stations({ language }), /English name/);
   for (const minBitrateKbps of [0, -1, NaN, "192"]) await assert.rejects(h.tools.find_stations({ minBitrateKbps }), /minBitrateKbps must be/);
   assert.ok(!h.urls.some((u) => u.includes("limit=21&")), "nothing was searched for");
 });
@@ -707,6 +726,8 @@ test("find_stations filters by language, region and least bitrate", async () => 
   await h.tools.find_stations({ country: "de", region: "Bayern", language: "German", minBitrateKbps: 191.5 });
   const q = lastSearch(h);
   assert.deepEqual([q.get("countrycode"), q.get("state"), q.get("stateExact"), q.get("language"), q.get("bitrateMin")], ["DE", "Bayern", "true", "german", "192"]);
+  await h.tools.find_stations({ language: "Lao" });
+  assert.equal(lastSearch(h).get("language"), "lao", "a name, though as short as a code");
   const { properties } = manifestTool("find_stations").inputSchema;
   for (const name of ["language", "region", "minBitrateKbps"]) assert.ok(properties[name], name);
 });
