@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.1
+
+- Only **Favorite Radios** is on by default on Vibo's Home. **Suggested Radios** and **Radio Playlists** start off; turn them on in Customize Home. A shelf you already switched on or off keeps your choice.
+
 ## 0.11.0
 
 - **Create playlists from what your stations played.** **Create playlist…** (under Favorites, under Most listened, and on **What it played**) takes the last 30 songs of each station, at most 10 stations, mixes them and lists each song once. Look the list over, play it, or save it to Vibo's Playlists under a name of your own.
