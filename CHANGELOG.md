@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.0
 
 - **Ads, jingles and show names are no longer taken for songs.** Each new title the playing station sends is checked with the radio service, which knows the station's names, a list of phrases that are never songs, and what the station keeps repeating: a title sent more than 3 times in an hour is not a song. Those titles stay out of **Songs heard**, and Vibo (1.0.128 and later) stops showing them as the song in Now Playing, the player bar and the station's timeline, and won't like or look them up. Songs in shapes Vibo can't read ("Artist ~ Title", "Title by Artist") are now recognized. Offline, Vibo's own reading of the title is used as before.
 - **Radios playing this artist**: right-click a song (in your library, the queue, the player bar or any list) or an artist, and pick **Live Radio: Radios playing this artist**. It opens **On air** searching that artist: the stations playing them now, then the ones that played them this week. For a song by several artists ("A feat. B", "A, B") it searches the first one.
