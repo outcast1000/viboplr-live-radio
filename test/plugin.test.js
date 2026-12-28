@@ -2096,15 +2096,18 @@ test("a credit's first artist: split like Vibo does, never on \"and\" or \"+\"",
   assert.equal(first("Calvin Harris & Dua Lipa"), "Calvin Harris");
   assert.equal(first("Skrillex x Diplo"), "Skrillex");
   assert.equal(first("Pet Shop Boys with Dusty Springfield"), "Pet Shop Boys");
-  assert.equal(first("A / B; C"), "A");
+  assert.equal(first("Ana / Bo; Cy"), "Ana");
   assert.equal(first("Simon and Garfunkel"), "Simon and Garfunkel");
   assert.equal(first("Hall + Oates"), "Hall + Oates");
   assert.equal(first("Xxyxx"), "Xxyxx", "an x inside a name is not a separator");
+  assert.equal(first("X, Clean Bandit"), "Clean Bandit", "the first one long enough to search");
   assert.equal(first(""), "");
   assert.equal(first(null), "");
   // What a menu target names.
   assert.equal(P._artistOfTarget({ kind: "track", title: "Halo", artistName: "Beyonc\u00e9 feat. Jay-Z" }), "Beyonc\u00e9");
   assert.equal(P._artistOfTarget({ kind: "artist", artistName: "Miles Davis" }), "Miles Davis");
+  assert.equal(P._artistOfTarget({ kind: "artist", artistName: "AC/DC" }), "AC/DC", "an artist page is one artist");
+  assert.equal(P._artistOfTarget({ kind: "artist", artistName: "Earth, Wind & Fire" }), "Earth, Wind & Fire");
   assert.equal(P._artistOfTarget({ kind: "track", title: "Untitled" }), "");
   assert.equal(P._artistOfTarget({ kind: "track", title: "X", artistName: "!" }), "", "too short to search");
   assert.equal(P._artistOfTarget(null), "");

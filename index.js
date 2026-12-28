@@ -699,21 +699,22 @@ function songQueryOk(query) {
 // or "+", which sit inside band names.
 var CREDIT_SEPARATORS = /\s*(?:,|;|\/|&|\s(?:feat\.?|ft\.?|featuring|with|vs\.?|x)\s)\s*/i;
 
-/** The first artist a credit names ("Goat, MC Yallah" → "Goat"); the whole
- *  credit when it names one, "" for none. */
+/** The first artist a credit names that is long enough to search
+ *  ("Goat, MC Yallah" → "Goat", "X, Clean Bandit" → "Clean Bandit"); the
+ *  whole credit when it names one, "" for none. */
 function firstCreditedArtist(credit) {
   var whole = trim(credit);
   if (!whole) return "";
-  var parts = whole.split(CREDIT_SEPARATORS).map(trim).filter(Boolean);
+  var parts = whole.split(CREDIT_SEPARATORS).map(trim).filter(songQueryOk);
   return parts.length ? parts[0] : whole;
 }
 
-/** The artist a menu target names: a track's (first credited) artist, or the
- *  artist itself. "" when there is none worth searching for. */
+/** The artist a menu target names: a track's first credited artist, or an
+ *  artist page's name whole (it is one artist: "AC/DC", "Earth, Wind & Fire").
+ *  "" when there is none worth searching for. */
 function artistOfTarget(target) {
   if (!target) return "";
-  var name = target.kind === "artist" ? target.artistName || target.title : target.artistName;
-  var artist = firstCreditedArtist(name);
+  var artist = target.kind === "artist" ? trim(target.artistName || target.title) : firstCreditedArtist(target.artistName);
   return songQueryOk(artist) ? artist : "";
 }
 
