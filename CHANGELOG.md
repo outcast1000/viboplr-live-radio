@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Visit a station's website.** Station rows (Discover, your stations, On air, suggestions) have **Visit website** when the directory lists a website for the station: a button on the row and the first items of its right-click menu. It opens in your browser. On a network that blocks a station's stream, its website often still plays it.
+- Stations you play tell Vibo their website, so Vibo (once it supports it) offers **Visit station website** in the player and queue menus and in the dialog shown when a station fails to play.
+- Your favorites and recent stations keep their website, and stations saved before this version get it at the next refresh from the directory.
+- AI assistants get each station's `homepage` when it has one.
+- New permission **Open links and files** (`system:open`), for Visit website.
+
 ## 0.12.0
 
 - **Ads, jingles and show names are no longer taken for songs.** Each new title the playing station sends is checked with the radio service, which knows the station's names, a list of phrases that are never songs, and what the station keeps repeating: a title sent more than 3 times in an hour is not a song. Those titles stay out of **Songs heard**, and Vibo (1.0.128 and later) stops showing them as the song in Now Playing, the player bar and the station's timeline, and won't like or look them up. Songs in shapes Vibo can't read ("Artist ~ Title", "Title by Artist") are now recognized. Offline, Vibo's own reading of the title is used as before.
