@@ -1,12 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.13.0
 
 - **Visit a station's website.** Station rows (Discover, your stations, On air, suggestions) have **Visit website** when the directory lists a website for the station: a button on the row and the first items of its right-click menu. It opens in your browser. On a network that blocks a station's stream, its website often still plays it.
-- Stations you play tell Vibo their website, so Vibo (once it supports it) offers **Visit station website** in the player and queue menus and in the dialog shown when a station fails to play.
+- Stations you play tell Vibo their website, so the next Vibo release offers **Visit station website** in the player and queue menus and in the dialog shown when a station fails to play.
 - Your favorites and recent stations keep their website, and stations saved before this version get it at the next refresh from the directory.
 - AI assistants get each station's `homepage` when it has one.
 - New permission **Open links and files** (`system:open`), for Visit website.
+- **Clearing the Discover search box shows the results again.** After a search, clearing the box (×, Escape, or deleting the text) searches again without the name; the genre, country, language, quality and sort stay. Needs the next Vibo release; older versions keep the last results until you search again.
 
 ## 0.12.0
 
