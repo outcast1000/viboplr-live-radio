@@ -1634,6 +1634,25 @@ test("Discover searches names only, and offers stations playing what was typed",
   assert.deepEqual(h.list().items.map((i) => i.id), ["uuid-1"]);
 });
 
+test("clearing the Discover box drops the name and keeps the other filters", async () => {
+  const h = await start({ respond: (u) => LISTS(u) || (u.includes("/stations/search") ? [row(1)] : []) });
+  await h.act("set-tab", { tabId: "discover" });
+  assert.equal(find(h.view, "search-input").resetOnClear, true, "the host sends a clear as an empty search");
+  await h.act("set-genre", { value: "jazz" });
+  await h.act("set-country", { value: "DE" });
+  await h.act("search", { query: "off radio" });
+  assert.equal(lastSearch(h).get("name"), "off radio");
+  assert.ok(findAll(h.view, "toolbar").some((t) => t.status === "Looking for a song or an artist?"));
+  // What the host sends on ×, Escape or deleting the text.
+  await h.act("search", { query: "" });
+  const q = lastSearch(h);
+  assert.equal(q.get("name"), null);
+  assert.equal(q.get("tag"), "jazz");
+  assert.equal(q.get("countrycode"), "DE");
+  assert.equal(find(h.view, "search-input").value, "");
+  assert.ok(!findAll(h.view, "toolbar").some((t) => t.status === "Looking for a song or an artist?"), "no offer for an empty name");
+});
+
 test("assistant: on_air_now lists what stations play, filtered", async () => {
   const h = await start({ respond: (u) => (u.endsWith("/json/onair") ? AIR : []) });
   await assert.rejects(h.tools.on_air_now({ sort: "loud" }), /sort/);

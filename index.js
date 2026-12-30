@@ -2634,7 +2634,10 @@ function discoverTab() {
   var known = !filters.language || languages.some(function (l) { return l.value === filters.language; });
   var languageMenu = [{ value: "", label: "Any language" }].concat(known ? [] : [option(filters.language)], languages);
   var out = [
-    { type: "search-input", placeholder: "Search stations by name", action: "search", value: filters.query, submitOnly: true, buttonLabel: "Search", stateKey: "discover" },
+    // resetOnClear: clearing the box (×, Escape, deleting the text) sends
+    // "search" with "", which drops the name and keeps the other filters.
+    // Older hosts ignore it (the clear just doesn't search there).
+    { type: "search-input", placeholder: "Search stations by name", action: "search", value: filters.query, submitOnly: true, buttonLabel: "Search", resetOnClear: true, stateKey: "discover" },
     { type: "layout", direction: "horizontal", children: [
       { type: "select", label: "Genre", action: "set-genre", value: filters.genre, options: [{ value: "", label: "Any genre" }]
         .concat((filters.genre && GENRES.indexOf(filters.genre) < 0 ? [filters.genre] : []).concat(GENRES).map(option)) },
