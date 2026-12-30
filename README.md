@@ -101,6 +101,7 @@ of songs heard stays on this computer.
 | `library:read` | Read your library's tags to suggest stations in your genres |
 | `playback:control` | Play the station you picked |
 | `playback:read` | Keep the list of songs heard |
+| `system:open` | Open a station's website in your browser (Visit website) |
 | `network:*` (asked only when needed) | Read a `.pls` / `.m3u` file you add |
 | `library:write` (asked only when needed) | Save a playlist you make from your stations |
 

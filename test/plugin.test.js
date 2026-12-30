@@ -35,13 +35,14 @@ function fakeSaved(initial = {}) {
 async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", tags = null, current = null, saved = null } = {}) {
   const P = loadPlugin();
   const kv = new Map(Object.entries(seed));
-  const h = { kv, handlers: {}, calls: [], urls: [], notices: [], view: null, shelves: {}, query: null, title: null, current, menu: {}, menuActions: {}, queueChanged: null, tools: {}, queries: {}, navigated: [], resolvePlay: {}, itemClick: {}, savedPlaylists: [], savePlaylist: null };
+  const h = { kv, handlers: {}, calls: [], urls: [], notices: [], view: null, shelves: {}, query: null, title: null, current, menu: {}, menuActions: {}, queueChanged: null, tools: {}, queries: {}, navigated: [], resolvePlay: {}, itemClick: {}, savedPlaylists: [], savePlaylist: null, opened: [], openFails: false };
   const api = {
     appVersion,
     library: tags ? { getTags: async () => tags } : undefined,
     ui: { navigateToView: (id) => { h.navigated.push(id); }, setViewData: (_id, v) => { h.view = v; }, onAction: (id, fn) => { h.handlers[id] = fn; }, showNotification: (m) => h.notices.push(m) },
     storage: { get: async (k) => kv.get(k) ?? null, set: async (k, v) => { kv.set(k, v); } },
     network: {
+      openUrl: async (url) => { if (h.openFails) throw new Error("no browser"); h.opened.push(url); },
       fetch: async (url) => {
         h.urls.push(url);
         const body = respond(url);
@@ -2149,4 +2150,83 @@ test("\"Radios playing this artist\" opens On air searching the first credited a
   assert.deepEqual(h.navigated, ["radio", "radio"]);
   assert.equal(find(h.view, "search-input").value, "Miles Davis");
   assert.notEqual(find(h.view, "search-input").stateKey, box.stateKey, "a new key, so the box shows it");
+});
+
+// ---------------------------------------------------------------------------
+// The station's website (#8): Radio Browser's homepage, kept and synced like
+// the logo, passed to Vibo as the queue entry's page_url, and a Visit website
+// row action.
+// ---------------------------------------------------------------------------
+
+test("a station keeps the directory's homepage, http(s) only", () => {
+  const P = loadPlugin();
+  assert.equal(P._toStation(row(1, { homepage: " https://www.offradio.gr/ " })).homepage, "https://www.offradio.gr/");
+  for (const homepage of ["", "www.offradio.gr", "javascript:alert(1)", "ftp://x/", undefined]) {
+    assert.equal(P._toStation(row(1, { homepage })).homepage, null, String(homepage));
+  }
+});
+
+test("a played station tells Vibo its website", async () => {
+  const h = await start({ respond: (u) => (u.includes("/stations/search") ? [row(1, { homepage: "https://www.offradio.gr/" }), row(2)] : []) });
+  await h.act("set-tab", { tabId: "discover" });
+  await h.act("play-station", { itemId: "uuid-1" });
+  assert.equal(h.calls[0].tracks[0].page_url, "https://www.offradio.gr/");
+  await h.act("play-station", { itemId: "uuid-2" });
+  assert.equal(h.calls[1].tracks[0].page_url, null);
+  // Recents keep it, so a station played again from there still has it.
+  assert.equal(h.kv.get("recents").find((s) => s.id === "uuid-1").homepage, "https://www.offradio.gr/");
+});
+
+test("Visit website is offered only for a station with a homepage, and opens it", async () => {
+  const h = await start({ respond: (u) => (u.includes("/stations/search") ? [row(1, { homepage: "https://www.offradio.gr/" }), row(2)] : []) });
+  await h.act("set-tab", { tabId: "discover" });
+  const [withSite, without] = h.list().items;
+  assert.ok(withSite.actions.includes("website"));
+  assert.ok(!without.actions.includes("website"));
+  assert.ok(h.list().actions.some((a) => a.id === "website" && a.label === "Visit website"));
+  await h.act("website", { itemId: withSite.id });
+  assert.deepEqual(h.opened, ["https://www.offradio.gr/"]);
+
+  // A browser that won't open says so.
+  h.openFails = true;
+  const errors = console.error;
+  console.error = () => {};
+  try {
+    await h.act("website", { itemId: withSite.id });
+  } finally {
+    console.error = errors;
+  }
+  assert.match(h.notices.at(-1), /Couldn't open Station 1's website/);
+});
+
+test("a favorite saved before this version gets its homepage at the next refresh, and keeps it", async () => {
+  const old = { id: "uuid-1", uuid: "uuid-1", name: "Station 1", url: "https://s.example/1", image: null, country: "Greece", tags: [], codec: null, bitrate: null };
+  const h = await start({
+    seed: { favorites: [old] },
+    respond: (u) => (u.includes("/stations/byuuid?uuids=uuid-1") ? [row(1, { homepage: "https://www.offradio.gr/" })] : []),
+  });
+  await flush();
+  assert.equal(h.kv.get("favorites")[0].homepage, "https://www.offradio.gr/");
+  assert.ok(h.list().items[0].actions.includes("website"));
+});
+
+test("a synced favorite saved without a homepage gets it in one write", async () => {
+  const P = loadPlugin();
+  const value = { ...P._toStation(row(1)), addedAt: 1 };
+  delete value.homepage;
+  const saved = fakeSaved({ "uuid-1": value });
+  await start({
+    saved, seed: { favoritesSaved: true },
+    respond: (u) => (u.includes("/stations/byuuid?uuids=uuid-1") ? [row(1, { homepage: "https://www.offradio.gr/" })] : []),
+  });
+  await flush();
+  assert.equal(saved.items.get("uuid-1").value.homepage, "https://www.offradio.gr/");
+  assert.deepEqual(saved.writes, [["put", "uuid-1"]]);
+});
+
+test("assistant tools name a station's homepage", async () => {
+  const h = await start({ respond: (u) => (u.includes("/stations/search") ? [row(1, { homepage: "https://www.offradio.gr/" }), row(2)] : []) });
+  const got = await h.tools.find_stations({});
+  assert.equal(got.stations[0].homepage, "https://www.offradio.gr/");
+  assert.equal("homepage" in got.stations[1], false);
 });

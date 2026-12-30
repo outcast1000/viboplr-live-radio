@@ -170,6 +170,7 @@ function toStation(row) {
   var name = trim(row.name);
   if (!name || !isHttp(url)) return null;
   var favicon = trim(row.favicon);
+  var homepage = trim(row.homepage);
   var codec = trim(row.codec);
   return {
     id: trim(row.stationuuid) || url,
@@ -177,6 +178,10 @@ function toStation(row) {
     name: name,
     url: url,
     image: isHttp(favicon) ? favicon : null,
+    // The station's own website. Stable, so it is saved with favorites and
+    // recents (a directory field, see DIRECTORY_FIELDS) and passed to Vibo as
+    // the queue entry's page_url.
+    homepage: isHttp(homepage) ? homepage : null,
     country: trim(row.country) || null,
     tags: trim(row.tags).split(",").map(trim).filter(Boolean).slice(0, 3),
     codec: codec && codec.toUpperCase() !== "UNKNOWN" ? codec : null,
@@ -446,7 +451,11 @@ function toTrack(station) {
     duration_secs: null,
     image_url: station.image,
     kind: "audio",
-    is_live: true
+    is_live: true,
+    // The station's website: Vibo (≥ the release with vibo#181) offers it in
+    // its player and queue menus and when the stream fails to play. Older
+    // versions ignore it.
+    page_url: station.homepage || null
   };
 }
 
@@ -1894,7 +1903,7 @@ function play(station) {
  *  its place, your note, the name you gave it, and any field a newer version
  *  of this plugin added — so a refresh here never drops what another device
  *  wrote. Directory fields and today's numbers are not yours. */
-var DIRECTORY_FIELDS = ["id", "uuid", "name", "url", "image", "country", "tags", "codec", "bitrate", "formerUrls"];
+var DIRECTORY_FIELDS = ["id", "uuid", "name", "url", "image", "homepage", "country", "tags", "codec", "bitrate", "formerUrls"];
 function yours(favorite) {
   var out = {};
   Object.keys(favorite).forEach(function (k) {
@@ -2207,6 +2216,16 @@ async function listedAt(urls) {
   return null;
 }
 
+/** The station's website in the browser. A failure is the user's action that
+ *  didn't happen, so they are told. */
+function openWebsite(station) {
+  if (!station || !station.homepage) return;
+  api.network.openUrl(station.homepage).catch(function (e) {
+    console.error("Couldn't open the station's website:", e);
+    api.ui.showNotification("Couldn't open " + station.name + "'s website", { kind: "error" });
+  });
+}
+
 function showSimilar(station) {
   if (!station.tags || !station.tags.length) return;
   closePlaylist();
@@ -2232,7 +2251,7 @@ async function stationAt(url, typedName) {
   var name = trim(typedName);
   var station = {
     id: stream, uuid: null, name: name || hostName(stream), url: stream,
-    image: null, country: null, tags: [], codec: null, bitrate: null
+    image: null, homepage: null, country: null, tags: [], codec: null, bitrate: null
   };
   // A station the directory lists gets its name, logo, country and tags —
   // and is refreshed and counted like one found in Discover. It still plays
@@ -2362,6 +2381,7 @@ function stationRow(station, showMatch) {
       .concat(isFavorite(station) ? ["edit"] : [])
       .concat(station.uuid ? ["playlist"] : [])
       .concat(station.tags && station.tags.length ? ["similar"] : [])
+      .concat(station.homepage ? ["website"] : [])
   };
 }
 
@@ -2400,7 +2420,8 @@ function stationList(stations, showMatch) {
       { id: "unfavorite", label: "Remove from favorites", icon: "★" },
       { id: "edit", label: "Edit name and note", icon: "\u270e" },
       { id: "playlist", label: "What it played", icon: "♫" },
-      { id: "similar", label: "More like this", icon: "≈" }
+      { id: "similar", label: "More like this", icon: "≈" },
+      { id: "website", label: "Visit website", icon: "\ud83c\udf10" }
     ]
   };
 }
@@ -3092,6 +3113,7 @@ function registerActions() {
     openOnAir(trim(d && (d.query || (d.data && d.data.query))));
   });
   on("similar", withStation(showSimilar));
+  on("website", withStation(openWebsite));
   on("playlist", withStation(openPlaylist));
   on("close-playlist", function () { closePlaylist(); render(); });
   on("refresh-playlist", function () { loadPlaylist(false); });
@@ -3217,6 +3239,7 @@ function stationForAssistant(station) {
     out.listenedMinutes = Math.round(heardFor.secs / 60);
     out.listens = heardFor.listens || 0;
   }
+  if (station.homepage) out.homepage = station.homepage;
   if (station.country) out.country = station.country;
   if (station.tags && station.tags.length) out.tags = station.tags;
   if (station.codec) out.codec = station.codec;
