@@ -2183,6 +2183,9 @@ test("Visit website is offered only for a station with a homepage, and opens it"
   const [withSite, without] = h.list().items;
   assert.ok(withSite.actions.includes("website"));
   assert.ok(!without.actions.includes("website"));
+  // A row dragged or enqueued is turned into a queue entry by Vibo, from the row.
+  assert.equal(withSite.pageUrl, "https://www.offradio.gr/");
+  assert.equal(without.pageUrl, undefined);
   assert.ok(h.list().actions.some((a) => a.id === "website" && a.label === "Visit website"));
   await h.act("website", { itemId: withSite.id });
   assert.deepEqual(h.opened, ["https://www.offradio.gr/"]);
@@ -2229,4 +2232,18 @@ test("assistant tools name a station's homepage", async () => {
   const got = await h.tools.find_stations({});
   assert.equal(got.stations[0].homepage, "https://www.offradio.gr/");
   assert.equal("homepage" in got.stations[1], false);
+});
+
+test("a station known only by its listening stats keeps its homepage", () => {
+  const P = loadPlugin();
+  const station = P._toStation(row(1, { homepage: "https://www.offradio.gr/" }));
+  const stats = P._addListening({}, station, 120, Date.now(), true);
+  assert.equal(stats["uuid-1"].homepage, "https://www.offradio.gr/");
+});
+
+test("the playing station rebuilt from Vibo's queue entry keeps the website Vibo was given", async () => {
+  const current = { is_live: true, path: "https://stream.example/live", title: "Own Station", page_url: "https://own.example/" };
+  const h = await start({ current });
+  const got = await h.tools.list_stations({});
+  assert.equal(got.playing.homepage, "https://own.example/");
 });

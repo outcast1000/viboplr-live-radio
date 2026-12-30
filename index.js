@@ -343,6 +343,7 @@ function addListening(stats, station, secs, at, countListen) {
   keep.forEach(function (m) { trimmed[m] = months[m]; });
   out[station.id] = {
     name: station.name, url: station.url, uuid: station.uuid || null, image: station.image || null,
+    homepage: station.homepage || null,
     secs: (was.secs || 0) + secs,
     listens: (was.listens || 0) + (countListen ? 1 : 0),
     firstAt: was.firstAt || at, lastAt: at, months: trimmed
@@ -1882,6 +1883,7 @@ function stationByUrl(data) {
   if (!isHttp(url)) return null;
   return favorites.concat(recents, results.stations, airStations(), air.found.stations, suggested(), shelfPicks, offered, listenedStations()).filter(function (s) { return stationUrls(s).indexOf(url) >= 0; })[0] || {
     id: url, uuid: null, name: trim(data.name) || url, url: url, image: isHttp(trim(data.image)) ? trim(data.image) : null,
+    homepage: isHttp(trim(data.homepage)) ? trim(data.homepage) : null,
     country: null, tags: [], codec: null, bitrate: null
   };
 }
@@ -2137,7 +2139,7 @@ function stationFromTarget(target) {
 function currentStation() {
   var t = api && typeof api.playback.getCurrentTrack === "function" ? api.playback.getCurrentTrack() : null;
   if (!t || t.is_live !== true || !isHttp(trim(t.path))) return null;
-  return stationByUrl({ url: t.path, name: t.title, image: t.image_url });
+  return stationByUrl({ url: t.path, name: t.title, image: t.image_url, homepage: t.page_url });
 }
 
 function updatePlaying() {
@@ -2335,7 +2337,7 @@ function listenedStation(id) {
   var known = favorites.concat(recents).filter(function (s) { return s.id === id; })[0];
   if (known) return known;
   var e = stats[id];
-  return e ? { id: id, uuid: e.uuid || null, name: e.name, url: e.url, image: e.image || null, country: null, tags: [], codec: null, bitrate: null } : null;
+  return e ? { id: id, uuid: e.uuid || null, name: e.name, url: e.url, image: e.image || null, homepage: e.homepage || null, country: null, tags: [], codec: null, bitrate: null } : null;
 }
 
 function listenedStations() {
@@ -2376,6 +2378,9 @@ function stationRow(station, showMatch) {
     path: station.url,
     kind: "audio",
     isLive: true,
+    // Vibo builds the queue entry from the row itself when the row is dragged
+    // or enqueued from its menu: this is how that entry keeps the website.
+    pageUrl: station.homepage || undefined,
     action: "play-station",
     actions: ["play-station", isFavorite(station) ? "unfavorite" : "favorite"]
       .concat(isFavorite(station) ? ["edit"] : [])
