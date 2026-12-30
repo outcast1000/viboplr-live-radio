@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.0
 
 - **Open a station from the web.** With the next Vibo release, a `viboplr://station` link, a `.pls` / `.m3u` file (opened with Vibo or dropped on it) and a station address pasted into Cmd/Ctrl+K play the station, with its name and logo when the directory lists it. Your queue stays, and nothing is added to your favorites. A file listing several different stations plays the first and queues the others after it.
 
