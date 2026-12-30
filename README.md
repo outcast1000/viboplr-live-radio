@@ -41,6 +41,11 @@
   to see its songs and save it.
 - **Add a station…** by its address (a stream, or a `.pls` / `.m3u` file). An
   address the directory knows gets the station's name, logo, country and tags.
+- **Open a station from the web** (needs the next Vibo release): a
+  `viboplr://station?url=…&name=…` link on a page, a `.pls` / `.m3u` file opened
+  with Vibo or dropped on it, or an address pasted into Cmd/Ctrl+K. It plays
+  right after the current song, your queue stays, and nothing is added to your
+  favorites.
 - **More like this** on any station with tags: other stations sharing them.
 - **Songs heard**: the songs your stations played, when the station says what it
   is playing. Play one and Vibo looks for it in your library, then in your
@@ -80,7 +85,7 @@ is made of. Opening Home asks it for your favorite and recent stations by their 
 id, and for stations in your top few genres (by the genre's name, such as
 "jazz"), at most every 10 minutes. Your library itself — its tracks, artists
 and the full list of its tags — is read on this computer and never sent. An
-address you add is looked up there to find the station. Requests say they come from
+address you add or open is looked up there to find the station. Requests say they come from
 `Vibo-LiveRadio/<version>`, as Radio Browser asks.
 
 What stations are playing comes from the Viboplr Radio service
@@ -102,7 +107,7 @@ of songs heard stays on this computer.
 | `playback:control` | Play the station you picked |
 | `playback:read` | Keep the list of songs heard |
 | `system:open` | Open a station's website in your browser (Visit website) |
-| `network:*` (asked only when needed) | Read a `.pls` / `.m3u` file you add |
+| `network:*` (asked only when needed) | Read a `.pls` / `.m3u` file you add or open by its web address |
 | `library:write` (asked only when needed) | Save a playlist you make from your stations |
 
 Vibo asks for the two optional ones together, the first time either is needed.

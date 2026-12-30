@@ -53,6 +53,7 @@ async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", ta
     },
     playback: {
       playTracks: (tracks, i, ctx) => h.calls.push({ tracks, i, ctx }),
+      onOpenStation: (fn) => { h.open = fn; return () => { h.open = null; }; },
       onStreamTitle: (fn) => { h.title = fn; return () => { h.title = null; }; },
       getCurrentTrack: () => h.current,
       isPlaying: () => !!h.isPlaying,
@@ -438,6 +439,55 @@ test("a station is added from its playlist file", async () => {
   await h.act("add-own");
   assert.equal(h.kv.get("favorites").length, 1);
   assert.match(findAll(h.view, "toolbar").find((t) => t.statusVariant === "error").status, /starting with http/, "said inside the form");
+});
+
+test("an opened station plays with the directory's name and logo, and is no favorite", async () => {
+  const h = await start({ respond: (u) => (u.includes("byurl") ? [row(1)] : []) });
+  const tracks = await h.open([{ url: "https://ice.example/live", name: "What the link said" }]);
+  assert.equal(tracks.length, 1);
+  assert.equal(tracks[0].path, "https://ice.example/live", "plays the address given");
+  assert.equal(tracks[0].title, "Station 1");
+  assert.equal(tracks[0].is_live, true);
+  assert.equal(h.calls.length, 0, "Vibo queues it, not the plugin");
+  assert.equal((h.kv.get("favorites") || []).length, 0);
+  assert.equal(h.kv.get("recents")[0].url, "https://ice.example/live");
+});
+
+test("an unlisted station takes the link's name, else its host", async () => {
+  const h = await start();
+  assert.equal((await h.open([{ url: "https://ice.example/live", name: "My FM" }]))[0].title, "My FM");
+  assert.equal((await h.open([{ url: "https://other.example/live", name: null }]))[0].title, "other.example");
+  assert.deepEqual(await h.open([{ url: "file:///etc/passwd", name: null }]), []);
+});
+
+test("an opened web playlist file is read; one with no stream, or no permission, says so", async () => {
+  let body = "[playlist]\nFile1=https://ice.example/live\nTitle1=Ice FM";
+  const h = await start({ respond: (u) => (u.endsWith(".pls") ? body : []) });
+  const ask = () => h.open([{ url: "https://my.example/listen.pls", name: null }]);
+  assert.deepEqual((await ask()).map((t) => [t.path, t.title]), [["https://ice.example/live", "Ice FM"]]);
+  const played = h.kv.get("recents").length;
+  body = "<html>";
+  await assert.rejects(ask(), /no stream address/);
+  body = Object.assign(new Error("denied"), { name: "PermissionError" });
+  await assert.rejects(ask(), /permission/);
+  assert.equal(h.kv.get("recents").length, played);
+});
+
+test("a file's entries: different names are stations, the rest are mirrors", async () => {
+  const P = loadPlugin();
+  assert.deepEqual(P._playlistEntries("File2=http://b/2\nTitle1=One\nFile1=http://a/1\nTitle2=Two"),
+    [{ url: "http://b/2", name: "Two" }, { url: "http://a/1", name: "One" }]);
+  assert.deepEqual(P._playlistEntries('#EXTM3U\n#EXTINF:-1 group="Jazz, Blues",Night, Jazz\nhttp://a/1\nhttp://a/2'),
+    [{ url: "http://a/1", name: "Night, Jazz" }, { url: "http://a/2", name: null }]);
+  const urls = (list) => P._differentStations(list).map((e) => e.url);
+  assert.deepEqual(urls([{ url: "a", name: null }, { url: "b", name: null }]), ["a"]);
+  assert.deepEqual(urls([{ url: "a", name: "SomaFM: Groove (#1): Beats" }, { url: "b", name: "SomaFM: Groove (#2): Beats" }]), ["a"]);
+  assert.deepEqual(urls([{ url: "a", name: "(#1 - 41/500) Groove" }, { url: "b", name: "(#2 - 3/500) Groove" }]), ["a"]);
+  assert.deepEqual(urls([{ url: "a", name: "One" }, { url: "b", name: "one" }, { url: "c", name: null }, { url: "d", name: "Two" }]), ["a", "d"]);
+
+  const h = await start();
+  const tracks = await h.open([{ url: "https://a.example/1", name: "One" }, { url: "https://b.example/2", name: "Two" }]);
+  assert.deepEqual(tracks.map((t) => t.title), ["One", "Two"]);
 });
 
 test("songs heard: named songs only, no repeats, playable by name", async () => {
