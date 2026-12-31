@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.0
 
 - **The player bar shows what a station played before you tuned in.** With the next Vibo release, a station's timeline starts with the last songs it played, fainter, instead of an empty bar. It works for stations the radio service follows; the station's directory id is sent to it once each time you tune in.
 
