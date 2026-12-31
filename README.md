@@ -93,7 +93,8 @@ What stations are playing comes from the Viboplr Radio service
 It is sent the directory ids of the stations on screen, at most every two
 minutes and only while you use the radio (the On air tab asks for its whole
 list, which names nothing of yours), the id of a station whose
-playlist you open, the ids of the stations (at most 10) you make a playlist
+playlist you open, the id of a station you tune in to (once each time, for the
+songs it played just before), the ids of the stations (at most 10) you make a playlist
 from, or whose Radio Playlists card you play, the song or artist you search for by airplay (including the artist you pick **Radios playing this artist** for, the one name from your library it is ever sent, and only when you ask), and new titles the station you are playing sends (with its directory id and directory name — never a name you typed, and neither for a station you added yourself), to learn whether a title is a song or an ad, a jingle or a show's name. It is asked at most once every 15 seconds per station, and not at all for a minute after it was busy or out of reach. Nothing else from your library is sent to it. The station itself is played straight from its own server. The list
 of songs heard stays on this computer.
 
@@ -105,7 +106,7 @@ of songs heard stays on this computer.
 | `network:radio.viboplr.com` | Show what stations play now, find stations by a song or artist they play, and tell songs from ads and show names |
 | `library:read` | Read your library's tags to suggest stations in your genres |
 | `playback:control` | Play the station you picked |
-| `playback:read` | Keep the list of songs heard |
+| `playback:read` | Keep the list of songs heard, and show Vibo what the station played just before |
 | `system:open` | Open a station's website in your browser (Visit website) |
 | `network:*` (asked only when needed) | Read a `.pls` / `.m3u` file you add or open by its web address |
 | `library:write` (asked only when needed) | Save a playlist you make from your stations |

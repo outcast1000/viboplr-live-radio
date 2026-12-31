@@ -54,6 +54,7 @@ async function start({ seed = {}, respond = () => [], appVersion = "1.0.128", ta
     playback: {
       playTracks: (tracks, i, ctx) => h.calls.push({ tracks, i, ctx }),
       onOpenStation: (fn) => { h.open = fn; return () => { h.open = null; }; },
+      onStationHistory: (fn) => { h.playedBefore = fn; return () => { h.playedBefore = null; }; },
       onStreamTitle: (fn) => { h.title = fn; return () => { h.title = null; }; },
       getCurrentTrack: () => h.current,
       isPlaying: () => !!h.isPlaying,
@@ -1799,6 +1800,32 @@ test("manifest: the airplay provider and the new tool are declared", () => {
 // ---------------------------------------------------------------------------
 
 const play = (artist, title, startedAt) => ({ artist, title, is_song: true, raw: artist + " - " + title, started_at: startedAt });
+
+test("tells Vibo what a station played before tuning in", async () => {
+  const at = "2026-12-24T12:00:00Z";
+  let answer = { monitored: true, plays: [play("Air", "One", at), { is_song: false, artist: null, title: null, raw: "Advert", started_at: at }, { is_song: true, raw: "", started_at: at }, play("No", "Time", "never")] };
+  const h = await start({
+    seed: { favorites: [{ id: "uuid-1", uuid: "uuid-1", name: "Station 1", url: "https://s.example/1", tags: [] }] },
+    respond: (u) => (u.includes("/history") ? answer : []),
+  });
+  const ask = h.playedBefore;
+  const urls = () => h.urls.filter((u) => u.includes("/history"));
+  assert.deepEqual(await ask({ url: "https://s.example/1", name: "Station 1" }), [
+    { startedAt: Date.parse(at), song: { artistName: "Air", title: "One" }, text: "Air - One" },
+    { startedAt: Date.parse(at), song: null, text: "Advert" },
+  ]);
+  assert.deepEqual(urls(), ["https://radio.viboplr.com/json/stations/uuid-1/history?limit=40&all=true"]);
+
+  // A station of your own names nothing the service knows.
+  assert.deepEqual(await ask({ url: "https://mine.example/x", name: "Mine" }), []);
+  assert.equal(urls().length, 1);
+
+  // Not followed: remembered. Asked once more, then left alone.
+  answer = { monitored: false, plays: [] };
+  await ask({ url: "https://s.example/1", name: "Station 1" });
+  assert.deepEqual(await ask({ url: "https://s.example/1", name: "Station 1" }), []);
+  assert.equal(urls().length, 2);
+});
 
 test("What it played: a station's songs newest first, a page at a time, playable by name", async () => {
   const page1 = Array.from({ length: 50 }, (_, i) => play("A" + i, "T" + i, new Date(Date.UTC(2026, 11, 24, 12, 59 - i)).toISOString()));

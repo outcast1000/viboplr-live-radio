@@ -1575,6 +1575,41 @@ async function stationHistory(uuid, before, limit) {
   };
 }
 
+// What a station played before you tuned in, for its timeline in Vibo's player
+// bar: about the last hour, ads and show names included, since each one's start
+// is where the title before it ended.
+var BEFORE_ROWS = 40;
+
+/** `/history?all=true`'s rows as Vibo's `{ startedAt, song, text }`. */
+function playsBefore(answer) {
+  var rows = answer && Array.isArray(answer.plays) ? answer.plays : [];
+  return rows.map(function (p) {
+    var at = Date.parse(trim(p && p.started_at));
+    var artist = trim(p && p.artist), title = trim(p && p.title), text = trim(p && p.raw);
+    var song = p && p.is_song === true && artist && title ? { artistName: artist, title: title } : null;
+    return at && (song || text) ? { startedAt: at, song: song, text: text || artist + " - " + title } : null;
+  }).filter(Boolean);
+}
+
+/** Vibo asks what the station it just tuned in to played before
+ *  (api.playback.onStationHistory). [] when nobody can say: a station of your
+ *  own, one the service doesn't follow, or a service that is busy. */
+async function stationPlaysBefore(asked) {
+  var station = stationByUrl({ url: asked && asked.url, name: asked && asked.name });
+  var now = Date.now();
+  if (!station || !station.uuid || isUnfollowed(station) || now < busyUntil || now < classifyPausedUntil) return [];
+  try {
+    var answer = await radio("/json/stations/" + encodeURIComponent(station.uuid) + "/history?limit=" + BEFORE_ROWS + "&all=true");
+    var plays = playsBefore(answer);
+    if (answer && answer.monitored === false && !plays.length) unfollowed[station.uuid] = Date.now();
+    return plays;
+  } catch (e) {
+    if (e && e.busy) busyUntil = Date.now() + BUSY_MS;
+    console.error("Live Radio: couldn't load what " + station.name + " played before:", e);
+    return [];
+  }
+}
+
 /** What a station is on now, asking the radio service to check its stream
  *  when nobody did lately (it allows a few such checks a minute). */
 async function stationNow(uuid) {
@@ -3700,6 +3735,7 @@ async function activate(hostApi) {
       setTimeout(updatePlaying, 400);
     }));
   }
+  if (typeof api.playback.onStationHistory === "function") unsubs.push(api.playback.onStationHistory(stationPlaysBefore));
   if (typeof api.playback.onOpenStation === "function") unsubs.push(api.playback.onOpenStation(openStations));
   if (api.contextMenu && typeof api.contextMenu.onAction === "function") {
     api.contextMenu.onAction(MENU_ADD, function (target) {

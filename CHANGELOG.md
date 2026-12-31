@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The player bar shows what a station played before you tuned in.** With the next Vibo release, a station's timeline starts with the last songs it played, fainter, instead of an empty bar. It works for stations the radio service follows; the station's directory id is sent to it once each time you tune in.
+
 ## 0.14.0
 
 - **Open a station from the web.** With the next Vibo release, a `viboplr://station` link, a `.pls` / `.m3u` file (opened with Vibo or dropped on it) and a station address pasted into Cmd/Ctrl+K play the station, with its name and logo when the directory lists it. Your queue stays, and nothing is added to your favorites. A file listing several different stations plays the first and queues the others after it.
